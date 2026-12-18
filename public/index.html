@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#3b9eff">
+<title>Cloud Share · 轻量文件分享</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+
+<!-- SVG 图标库：所有图标集中定义，页面用 <svg><use href="#i-xxx"></svg> 引用 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <g id="i-cloud"><path d="M6.5 18a4.5 4.5 0 0 1-.7-8.95 5.5 5.5 0 0 1 10.4-1.45A4.75 4.75 0 0 1 17.5 18H6.5Z"/></g>
+  <g id="i-key"><circle cx="10.5" cy="8.5" r="3.5"/><path d="M13 11.5 19 17.5M16.5 15l1.5 1.5M14.5 13l1.5 1.5"/></g>
+  <g id="i-gear"><circle cx="12" cy="12" r="2.75"/><path d="M12 3.5v2.2M12 18.3v2.2M4.7 7.3l1.9 1.1M17.4 15.6l1.9 1.1M3.5 12h2.2M18.3 12h2.2M4.7 16.7l1.9-1.1M17.4 8.4l1.9-1.1"/></g>
+  <g id="i-folder"><path d="M3.5 7.5a2 2 0 0 1 2-2h3.1c.5 0 1 .2 1.4.6l1 1c.3.3.7.5 1.1.5h5.4a2 2 0 0 1 2 2v6.4a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2V7.5Z"/></g>
+  <g id="i-image"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m5 16.5 4.2-3.7c.6-.5 1.4-.5 2 0L16 17m0 0 1.6-1.4c.6-.5 1.4-.5 2 0l.4.4M14.5 12.5l1.4-1.2c.6-.5 1.4-.5 2 0l1.6 1.4"/></g>
+  <g id="i-video"><rect x="3.5" y="6.5" width="12" height="11" rx="2"/><path d="m15.5 10.5 4.2-2.4c.5-.3 1.1.1 1.1.7v6.4c0 .6-.6 1-1.1.7l-4.2-2.4v-3Z"/></g>
+  <g id="i-audio"><path d="M9 17.5V7.8l8-1.8v9.2"/><circle cx="6.8" cy="17.3" r="2.2"/><circle cx="14.8" cy="15.2" r="2.2"/></g>
+  <g id="i-pdf"><path d="M6 3.5h7.5L18 8v12.5H6V3.5Z"/><path d="M13.2 3.8V8H17"/><path d="M8 13.5h7M8 16.2h5"/></g>
+  <g id="i-archive"><rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M4 9.5h16M9 13.5h6M9 16.5h4"/></g>
+  <g id="i-doc"><path d="M6 3.5h7.5L18 8v12.5H6V3.5Z"/><path d="M13.2 3.8V8H17"/><path d="M8.5 12.5h7M8.5 15.5h7M8.5 18h4"/></g>
+  <g id="i-box"><path d="M12 3.8 19.5 8v8L12 20.2 4.5 16V8L12 3.8Z"/><path d="M4.8 8.2 12 12.3l7.2-4.1M12 12.3v7.7"/></g>
+  <g id="i-eye"><path d="M2.8 12S6 6.8 12 6.8 21.2 12 21.2 12 18 17.2 12 17.2 2.8 12 2.8 12Z"/><circle cx="12" cy="12" r="2.6"/></g>
+  <g id="i-pen"><path d="M4.5 19.5h3.2L18 9.2a2.1 2.1 0 0 0-3-3L4.7 16.4v3.1Z"/><path d="m14.2 6.6 3.2 3.2"/></g>
+  <g id="i-trash"><path d="M4.8 7h14.4M9.5 7V4.8h5V7M6.5 7l.9 11.2a1.8 1.8 0 0 0 1.8 1.6h5.6a1.8 1.8 0 0 0 1.8-1.6L17.5 7"/><path d="M10.5 11v5M13.5 11v5"/></g>
+  <g id="i-download"><path d="M12 3.8v9.4M8.4 9.8l3.6 3.6 3.6-3.6M4.5 19.5h15"/></g>
+  <g id="i-upload"><path d="M12 15.4V6M8.4 9.6 12 6l3.6 3.6M4.5 19.5h15"/></g>
+  <g id="i-close"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></g>
+  <g id="i-back"><path d="M19 12H5.5M11 5.5 4.5 12l6.5 6.5"/></g>
+  <g id="i-chevron"><path d="m9.5 5.5 6.5 6.5-6.5 6.5"/></g>
+</defs></svg>
+
+<header class="topbar">
+  <div class="brand" id="brand">
+    <svg class="logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><use href="#i-cloud"></use></svg>
+    <span id="siteTitle">Cloud Share</span>
+  </div>
+  <div class="top-actions">
+    <button id="btnLogin" class="btn ghost"><svg class="ic16"><use href="#i-key"></use></svg><span class="btn-txt">登录</span></button>
+    <button id="btnAdmin" class="btn ghost icon-only" title="后台"><svg class="ic18"><use href="#i-gear"></use></svg></button>
+  </div>
+</header>
+
+<!-- 首页：挂载卡片 -->
+<main id="viewHome" class="view">
+  <div class="hero">
+    <h1 id="heroTitle">轻量文件分享</h1>
+    <p>点击进入目录浏览，图片 / 视频 / 音频 / PDF 在线预览免登录</p>
+  </div>
+  <section class="mount-grid" id="mountGrid"></section>
+  <div id="homeEmpty" class="empty hidden">管理员尚未配置挂载路径，请到后台添加</div>
+</main>
+
+<!-- 文件列表 -->
+<main id="viewList" class="view hidden">
+  <nav class="breadcrumb" id="breadcrumb"></nav>
+  <div class="toolbar">
+    <button class="btn ghost" id="btnBack"><svg class="ic16"><use href="#i-back"></use></svg>返回</button>
+    <div class="spacer"></div>
+    <button class="btn primary hidden" id="btnUpload"><svg class="ic16"><use href="#i-upload"></use></svg>上传</button>
+  </div>
+  <section class="file-list" id="fileList"></section>
+  <!-- 获取文件时的骨架加载动画 -->
+  <div id="listSkeleton" class="file-list hidden">
+    <div class="sk-item"><span class="sk-ic"></span><span class="sk-lines"><i style="width:45%"></i><i style="width:25%"></i></span></div>
+    <div class="sk-item"><span class="sk-ic"></span><span class="sk-lines"><i style="width:60%"></i><i style="width:30%"></i></span></div>
+    <div class="sk-item"><span class="sk-ic"></span><span class="sk-lines"><i style="width:38%"></i><i style="width:22%"></i></span></div>
+    <div class="sk-item"><span class="sk-ic"></span><span class="sk-lines"><i style="width:52%"></i><i style="width:28%"></i></span></div>
+  </div>
+  <div id="listEmpty" class="empty hidden">此文件夹为空</div>
+</main>
+
+<!-- 后台设置 -->
+<main id="viewAdmin" class="view hidden">
+  <div class="panel">
+    <h2><svg class="ic18"><use href="#i-gear"></use></svg> 后台设置</h2>
+    <div class="tabs">
+      <button class="tab active" data-tab="s3">S3 存储</button>
+      <button class="tab" data-tab="mount">挂载路径</button>
+      <button class="tab" data-tab="cdn">CDN / 链接</button>
+    </div>
+
+    <div class="tab-pane active" id="tab-s3">
+      <label>Endpoint <input id="cfgEndpoint" placeholder="https://xxx.r2.cloudflarestorage.com"></label>
+      <label>Bucket <input id="cfgBucket" placeholder="my-bucket"></label>
+      <label>Region <input id="cfgRegion" placeholder="auto"></label>
+      <label>Access Key ID <input id="cfgAk" placeholder="AK"></label>
+      <label>Secret Access Key <input id="cfgSk" type="password" placeholder="留空则不修改"><span class="hint" id="skHint"></span></label>
+      <label>站点标题 <input id="cfgTitle" placeholder="Cloud Share"></label>
+      <label class="row"><input type="checkbox" id="cfgPathStyle" checked> 使用 Path-Style（R2 / MinIO 建议开启）</label>
+      <button class="btn primary" id="saveS3">保存 S3 配置</button>
+    </div>
+
+    <div class="tab-pane hidden" id="tab-mount">
+      <form id="mountForm" class="mount-form">
+        <input type="hidden" id="mId">
+        <label>显示名 <input id="mName" placeholder="如：资源分享" required></label>
+        <label>桶内路径 <input id="mPath" placeholder="如：public/share"></label>
+        <label>图标
+          <select id="mIcon">
+            <option value="folder">文件夹</option>
+            <option value="image">图片</option>
+            <option value="video">视频</option>
+            <option value="audio">音乐</option>
+            <option value="doc">文档</option>
+            <option value="archive">压缩包</option>
+            <option value="box">资源包</option>
+          </select>
+        </label>
+        <label>排序 <input id="mSort" type="number" value="0"></label>
+        <label class="row"><input type="checkbox" id="mEnabled" checked> 启用</label>
+        <button class="btn primary" type="submit">保存挂载</button>
+        <button class="btn ghost" type="button" id="mCancel">取消编辑</button>
+      </form>
+      <table class="mount-table">
+        <thead><tr><th>名称</th><th>路径</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody id="mountBody"></tbody>
+      </table>
+    </div>
+
+    <div class="tab-pane hidden" id="tab-cdn">
+      <label class="row"><input type="checkbox" id="cfgCdnEnabled"> 启用 CDN 加速</label>
+      <label>CDN 域名 <input id="cfgCdn" placeholder="https://cdn.example.com（结尾不要 /）"></label>
+      <label>签名有效期（秒） <input id="cfgExp" type="number" value="86400"></label>
+      <label class="row"><input type="checkbox" id="cfgForceDl"> 强制下载（attachment）</label>
+      <p class="hint">启用 CDN 后优先使用 CDN 直链（公开访问，请确保桶/域名权限正确）；未配置或关闭时回退到 S3 签名链接。</p>
+      <button class="btn primary" id="saveCdn">保存链接配置</button>
+    </div>
+    <p class="msg" id="adminMsg"></p>
+  </div>
+</main>
+
+<!-- 预览弹窗 -->
+<div id="viewer" class="viewer hidden">
+  <div class="viewer-box">
+    <div class="viewer-head">
+      <span id="viewerTitle"></span>
+      <button id="viewerClose" class="btn ghost icon-only"><svg class="ic18"><use href="#i-close"></use></svg></button>
+    </div>
+    <div class="viewer-body" id="viewerBody"></div>
+  </div>
+</div>
+
+<!-- 登录弹窗（替代 prompt，移动端更友好） -->
+<div id="loginModal" class="modal hidden">
+  <div class="modal-mask" data-close></div>
+  <div class="modal-box small">
+    <div class="modal-head"><span>登录</span><button class="btn-close" data-close><svg class="ic18"><use href="#i-close"></use></svg></button></div>
+    <div class="modal-body">
+      <label>后台密码</label>
+      <input type="password" id="pwInput" placeholder="仅输入密码" autocomplete="current-password">
+      <button class="btn-primary" id="pwSubmit">登录</button>
+      <p class="tip">密码仅存于环境变量 ADMIN_PASSWORD</p>
+    </div>
+  </div>
+</div>
+
+<input type="file" id="fileInput" class="hidden" multiple>
+<script src="/js/app.js"></script>
+</body>
+</html>

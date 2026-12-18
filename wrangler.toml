@@ -1,22 +1,13 @@
+# Cloudflare Pages · Git 集成部署配置
+# 重要：Git 集成时，D1 绑定与环境变量全部在 Dashboard 配置，
+# 不要在这里写 [[d1_databases]]，否则占位/错误的 database_id 会覆盖后台绑定。
 name = "cf-share"
 compatibility_date = "2024-09-23"
-pages_build_output_dir = "public"
 
-# ===== D1 数据库（存放 S3/CDN 配置与挂载路径，密码不入库） =====
-# 1) 创建： wrangler d1 create share-db
-# 2) 建表： wrangler d1 execute share-db --file=./schema.sql --remote
-# 3) 把下面 database_id 换成控制台返回的 id（Pages 项目 Settings → D1 绑定变量名必须是 DB）
-[[d1_databases]]
-binding = "DB"
-database_name = "share-db"
-database_id = "f036b80a-2a24-45d4-a31b-6a9c68d41bd1"
+# 构建输出目录在 Pages 项目 Settings → Build 里填 public
+# 这里保留字段仅用于本地 wrangler pages dev 调试
 
-# ===== 环境变量（在 Pages 控制台 Settings → Variables 里配置，勿写进代码） =====
-# ADMIN_PASSWORD = 你的后台密码（必填，代码里不含任何默认密码）
-# SESSION_SECRET = 随机串（可选，用于签名会话 Cookie）
-[vars]
-# 这里不要写密码！只在控制台环境变量里设置 ADMIN_PASSWORD
-
-# ===== 演示站 testindex =====
-# 单独部署一个分支/项目，绑定同一个 D1 或独立 D1，
-# 并给演示站设置只读演示账号（见 README 「testindex 演示站」）
+# ===== 后台必须配置（Dashboard）=====
+# Settings → Bindings → D1 Databases：变量名 DB
+# Settings → Environment variables：ADMIN_PASSWORD（必填）、SESSION_SECRET（可选）
+# 注意：Production 与 Preview 两套环境要分别配置，改完需重新部署

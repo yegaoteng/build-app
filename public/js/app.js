@@ -1,5 +1,5 @@
 // Cloud Share 前端 · OpenList 风格：存储即挂载路径，可多桶，CDN 随存储配置
-// 鉴权走 HttpOnly Cookie（cf_share_session），前端不保存任何 token / 密码
+// 鉴权走 HttpOnly Cookie（cf_share_session，7 天），前端不保存任何 token / 密码
 const $ = (id) => document.getElementById(id);
 const ICONS = ['folder', 'image', 'video', 'audio', 'pdf', 'archive', 'doc', 'box'];
 
@@ -17,12 +17,32 @@ const svgIcon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24"><us
 const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const lastSeg = (p) => (String(p || '').split('/').filter(Boolean).pop() || '根目录');
 
+// ===== 全局加载转圈（所有异步动作统一） =====
+let busyDepth = 0;
+function busy(text = '加载中...') {
+  busyDepth++;
+  $('busyTxt').textContent = text;
+  $('busy').classList.remove('hidden');
+}
+function unbusy() {
+  busyDepth = Math.max(0, busyDepth - 1);
+  if (!busyDepth) $('busy').classList.add('hidden');
+}
+async function withBusy(text, fn) {
+  busy(text);
+  try { return await fn(); } finally { unbusy(); }
+}
+
 async function req(path, opts = {}) {
-  const r = await fetch('/api' + path, { credentials: 'same-origin', ...opts });
-  let d = {};
-  try { d = await r.json(); } catch (e) { /* 非 JSON */ }
-  if (!r.ok || d.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
-  return d;
+  const { busy: busyText, ...fetchOpts } = opts;
+  const run = async () => {
+    const r = await fetch('/api' + path, { credentials: 'same-origin', ...fetchOpts });
+    let d = {};
+    try { d = await r.json(); } catch (e) { /* 非 JSON */ }
+    if (!r.ok || d.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
+    return d;
+  };
+  return busyText ? withBusy(busyText, run) : run();
 }
 
 function fmtSize(n) {
@@ -50,9 +70,31 @@ function setLogged(on) {
 }
 function show(id) { ['viewHome', 'viewList', 'viewAdmin'].forEach(v => $(v).classList.toggle('hidden', v !== id)); }
 
+// ===== Hash 路由：/#/admin 进后台 =====
+function goAdmin() {
+  if (location.hash === '#/admin') route();
+  else location.hash = '#/admin';
+}
+function goHome() {
+  state.vpath = [];
+  renderHome();
+  show('viewHome');
+  if (location.hash !== '#/') location.hash = '#/';
+}
+async function route() {
+  if (location.hash === '#/admin') {
+    if (!state.logged) { openLogin(); return; }
+    await withBusy('加载后台...', () => loadAdmin());
+    show('viewAdmin');
+  } else {
+    if (!$('viewAdmin').classList.contains('hidden')) goHome();
+  }
+}
+window.addEventListener('hashchange', route);
+
 // ===== 站点 / 虚拟目录树 =====
 async function loadSite() {
-  const d = await req('/site');
+  const d = await req('/site', { busy: '加载站点...' });
   const title = d.site_title || 'Cloud Share';
   $('siteTitle').textContent = title;
   $('heroTitle').textContent = title;
@@ -84,7 +126,6 @@ function nodeAt(vpath) {
 
 function renderHome() {
   const node = nodeAt(state.vpath);
-  // 面包屑
   const crumb = $('homeCrumb');
   crumb.classList.toggle('hidden', state.vpath.length === 0);
   if (state.vpath.length) {
@@ -105,7 +146,6 @@ function renderHome() {
     const sa = a.storage ? a.storage.sort : 0, sb = b.storage ? b.storage.sort : 0;
     return sa - sb || a.name.localeCompare(b.name);
   });
-  // 节点本身也是存储时，给一个"打开当前存储"入口
   if (node && node.storage) items.unshift({ ...node, name: '打开 ' + lastSeg(node.storage.mount_path), isSelf: true });
 
   $('mountGrid').innerHTML = items.map((it, i) => {
@@ -131,7 +171,7 @@ function renderHome() {
   $('homeEmpty').classList.toggle('hidden', items.length > 0);
 }
 
-// ===== 桶内目录浏览（骨架屏 + 真实请求）=====
+// ===== 桶内目录浏览（骨架屏 + 全局转圈） =====
 async function loadList() {
   if (!state.curStorage) return;
   state.loading = true;
@@ -141,7 +181,7 @@ async function loadList() {
   renderBreadcrumb();
   const t0 = Date.now();
   try {
-    const d = await req('/list?storage=' + encodeURIComponent(state.curStorage.id) + '&path=' + encodeURIComponent(state.bpath));
+    const d = await req('/list?storage=' + encodeURIComponent(state.curStorage.id) + '&path=' + encodeURIComponent(state.bpath), { busy: '获取文件中...' });
     state.files = d.files || []; state.folders = d.folders || [];
     renderList();
   } catch (e) {
@@ -192,11 +232,13 @@ function renderList() {
   });
   state.files.forEach(f => {
     const i = idx++;
-    const ops = state.logged
-      ? `<button class="op" data-act="view" title="预览"><svg class="ic16"><use href="#i-eye"></use></svg></button>
-         <button class="op" data-act="ren" title="重命名"><svg class="ic16"><use href="#i-pen"></use></svg></button>
-         <button class="op danger" data-act="del" title="删除"><svg class="ic16"><use href="#i-trash"></use></svg></button>`
-      : `<button class="op download" data-act="dl" title="下载"><svg class="ic16"><use href="#i-download"></use></svg></button>`;
+    // 下载按钮任何状态都有；登录后追加预览 / 重命名 / 删除
+    const ops = `<button class="op download" data-act="dl" title="下载"><svg class="ic16"><use href="#i-download"></use></svg></button>`
+      + (state.logged
+        ? `<button class="op" data-act="view" title="预览"><svg class="ic16"><use href="#i-eye"></use></svg></button>
+           <button class="op" data-act="ren" title="重命名"><svg class="ic16"><use href="#i-pen"></use></svg></button>
+           <button class="op danger" data-act="del" title="删除"><svg class="ic16"><use href="#i-trash"></use></svg></button>`
+        : '');
     html += `<div class="file-item file" data-i="${i}" data-kind="file" style="animation-delay:${Math.min(i * 30, 240)}ms">
       <div class="file-icon">${svgIcon(iconOf(f.name))}</div>
       <div class="file-info"><div class="file-name">${escapeHtml(f.name)}</div><div class="file-size">${fmtSize(f.size)}</div></div>
@@ -227,16 +269,16 @@ async function handleAct(act, f) {
     if (!nn || nn === f.name) return;
     try {
       await req('/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ storage: state.curStorage.id, key: f.key, name: nn.trim() }) });
-      toast('已重命名'); loadList();
+        body: JSON.stringify({ storage: state.curStorage.id, key: f.key, name: nn.trim() }), busy: '重命名中...' });
+      toast('已重命名'); await loadList();
     } catch (e) { toast('失败：' + e.message); }
   }
   if (act === 'del') {
     if (!confirm('确认删除 ' + f.name + ' ?')) return;
     try {
       await req('/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ storage: state.curStorage.id, key: f.key }) });
-      toast('已删除'); loadList();
+        body: JSON.stringify({ storage: state.curStorage.id, key: f.key }), busy: '删除中...' });
+      toast('已删除'); await loadList();
     } catch (e) { toast('删除失败：' + e.message); }
   }
 }
@@ -247,24 +289,36 @@ async function resolveUrl(key, inline) {
     + '&key=' + encodeURIComponent(key) + (inline ? '&inline=1' : ''));
   return d.url;
 }
+function viewerLoading(text) {
+  $('viewerBody').innerHTML = `<div class="loading"><div class="loading-ring"></div><span>${escapeHtml(text)}</span></div>`;
+}
 async function preview(f) {
   const body = $('viewerBody');
   $('viewerTitle').textContent = f.name;
   $('viewer').classList.remove('hidden');
-  body.innerHTML = '<div class="loading"><div class="spinner"></div><span>加载中...</span></div>';
+  viewerLoading('加载中...');
   try {
-    const url = await resolveUrl(f.key, true);
+    const url = await req('/url?storage=' + encodeURIComponent(state.curStorage.id)
+      + '&key=' + encodeURIComponent(f.key) + '&inline=1', { busy: '获取预览地址...' });
+    const link = url.url;
     const e = (f.name.split('.').pop() || '').toLowerCase();
     body.innerHTML = '';
-    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(e)) body.innerHTML = `<img src="${url}" alt="">`;
-    else if (['mp4', 'webm', 'mov', 'm4v', 'ogg'].includes(e)) body.innerHTML = `<video src="${url}" controls autoplay playsinline></video>`;
-    else if (['mp3', 'wav', 'flac', 'm4a', 'aac'].includes(e)) body.innerHTML = `<audio src="${url}" controls autoplay></audio>`;
-    else if (e === 'pdf') body.innerHTML = `<iframe src="${url}"></iframe>`;
+    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(e)) {
+      viewerLoading('图片加载中...');
+      const img = new Image();
+      img.alt = f.name;
+      img.onload = img.onerror = () => { body.innerHTML = ''; body.appendChild(img); };
+      img.src = link;
+    }
+    else if (['mp4', 'webm', 'mov', 'm4v', 'ogg'].includes(e)) body.innerHTML = `<video src="${link}" controls autoplay playsinline></video>`;
+    else if (['mp3', 'wav', 'flac', 'm4a', 'aac'].includes(e)) body.innerHTML = `<audio src="${link}" controls autoplay></audio>`;
+    else if (e === 'pdf') { viewerLoading('文档加载中...'); body.innerHTML = `<iframe src="${link}"></iframe>`; }
     else if (f.isText) {
+      viewerLoading('读取文本...');
       const r = await fetch('/api/text?storage=' + encodeURIComponent(state.curStorage.id) + '&key=' + encodeURIComponent(f.key), { credentials: 'same-origin' });
       body.innerHTML = `<pre class="code">${escapeHtml(await r.text())}</pre>`;
     } else {
-      body.innerHTML = `<div class="loading err"><span>该格式暂不支持在线预览</span><a class="btn primary" href="${url}" target="_blank" download>下载查看</a></div>`;
+      body.innerHTML = `<div class="loading err"><span>该格式暂不支持在线预览</span><a class="btn primary" href="${link}" target="_blank" download>下载查看</a></div>`;
     }
   } catch (e) { body.innerHTML = `<div class="loading err"><span>预览失败：${escapeHtml(e.message)}</span></div>`; }
 }
@@ -285,41 +339,49 @@ $('btnBack').onclick = () => {
   else { state.vpath = String(state.curStorage?.mount_path || '').split('/').filter(Boolean).slice(0, -1); show('viewHome'); renderHome(); }
 };
 
-// ===== 登录（Cookie 会话，密码只存环境变量）=====
-function openLogin() { $('loginModal').classList.remove('hidden'); $('pwInput').value = ''; $('pwInput').focus(); }
-function closeLogin() { $('loginModal').classList.add('hidden'); }
+// ===== 登录（Cookie 会话 7 天，密码只存环境变量） =====
+function openLogin() { $('loginModal').classList.remove('hidden'); $('pwInput').value = ''; setTimeout(() => $('pwInput').focus(), 60); }
+function closeLogin() {
+  $('loginModal').classList.add('hidden');
+  if (location.hash === '#/admin') location.hash = '#/';
+}
 $('btnLogin').onclick = () => state.logged ? doLogout() : openLogin();
 $('pwSubmit').onclick = async () => {
   const pw = $('pwInput').value;
   if (!pw) return toast('请输入密码');
   try {
-    await req('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+    await req('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pw }), busy: '登录中...' });
     setLogged(true); closeLogin(); toast('登录成功'); renderList();
+    if (location.hash === '#/admin') route();
   } catch (e) { toast(e.message); }
 };
 $('pwInput').keydown = (e) => { if (e.key === 'Enter') $('pwSubmit').click(); };
 document.querySelectorAll('#loginModal [data-close]').forEach(el => el.onclick = closeLogin);
 async function doLogout() {
-  try { await req('/logout', { method: 'POST' }); } catch (e) { /* 忽略 */ }
+  try { await req('/logout', { method: 'POST', busy: '退出中...' }); } catch (e) { /* 忽略 */ }
   setLogged(false); toast('已退出'); renderList();
+  if (location.hash === '#/admin') goHome();
 }
 
 // ===== 后台：站点 =====
-$('btnAdmin').onclick = () => { if (state.logged) { loadAdmin(); show('viewAdmin'); } else openLogin(); };
-$('brand').onclick = () => { state.vpath = []; renderHome(); show('viewHome'); };
+$('btnAdmin').onclick = () => goAdmin();
+$('brand').onclick = () => goHome();
 $('saveSite').onclick = async () => {
-  try { await req('/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ site_title: $('cfgTitle').value.trim() }) }); toast('站点已保存'); loadSite(); }
-  catch (e) { toast('保存失败：' + e.message); }
+  try {
+    await req('/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ site_title: $('cfgTitle').value.trim() }), busy: '保存站点...' });
+    toast('站点已保存'); await loadSite();
+  } catch (e) { toast('保存失败：' + e.message); }
 };
 
-// ===== 后台：存储管理（挂载路径 + 桶 + CDN 一体）=====
+// ===== 后台：存储管理（挂载路径 + 桶 + CDN 一体） =====
 let adminStorages = [];
 async function loadAdmin() {
   try {
-    const c = await req('/config');
+    const c = await req('/config', { busy: '读取配置...' });
     $('cfgTitle').value = c.site_title || '';
-    const d = await req('/storages');
+    const d = await req('/storages', { busy: '读取存储列表...' });
     adminStorages = d.storages || [];
     renderStorageList();
   } catch (e) { $('adminMsg').textContent = '读取配置失败：' + e.message; toast('读取配置失败：' + e.message); }
@@ -347,8 +409,10 @@ function renderStorageList() {
     const id = Number(b.dataset.id);
     if (b.dataset.act === 'del') {
       if (!confirm('删除该存储？仅删配置，不删桶内文件')) return;
-      try { await req('/storages/' + id, { method: 'DELETE' }); toast('已删除'); loadAdmin(); loadSite(); }
-      catch (e) { toast(e.message); }
+      try {
+        await req('/storages/' + id, { method: 'DELETE', busy: '删除存储...' });
+        toast('已删除'); await loadAdmin(); await loadSite();
+      } catch (e) { toast(e.message); }
     } else {
       const s = adminStorages.find(x => x.id === id);
       if (s) fillForm(s);
@@ -379,7 +443,7 @@ function fillForm(s) {
   $('skHint').textContent = s.secret_key_set ? '已配置，留空表示不修改' : '未配置';
   $('editorTitle').textContent = '编辑存储 · ' + lastSeg(s.mount_path);
   $('storageEditor').classList.remove('hidden');
-  $('sMount').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  try { $('sMount').scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { /* 忽略 */ }
 }
 function openEditor() {
   formDefaults();
@@ -408,8 +472,10 @@ $('storageForm').onsubmit = async (e) => {
   if ($('sSk').value) body.secret_key = $('sSk').value;
   const id = $('sId').value;
   try {
-    if (id) await req('/storages/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    else await req('/storages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    await req(id ? '/storages/' + id : '/storages', {
+      method: id ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), busy: '保存存储...',
+    });
     toast('存储已保存'); $('storageEditor').classList.add('hidden');
     await loadAdmin(); await loadSite();
   } catch (err) {
@@ -418,26 +484,36 @@ $('storageForm').onsubmit = async (e) => {
   }
 };
 
-// ===== 上传 =====
+// ===== 上传：原始字节 POST（服务端 SigV4 PUT 到 S3，中文名原样保留） =====
 $('btnUpload').onclick = () => { if (state.logged) $('fileInput').click(); };
 $('fileInput').onchange = async (e) => {
   const files = [...e.target.files]; e.target.value = '';
   if (!files.length || !state.curStorage) return;
   for (const f of files) {
-    const fd = new FormData();
-    fd.append('storage', String(state.curStorage.id));
-    fd.append('prefix', state.bpath || '');
-    fd.append('file', f);
-    try { await req('/upload', { method: 'POST', body: fd }); toast(f.name + ' 上传成功'); }
-    catch (err) { toast(f.name + '：' + err.message); }
+    const q = '/upload?storage=' + encodeURIComponent(state.curStorage.id)
+      + '&prefix=' + encodeURIComponent(state.bpath || '');
+    try {
+      await req(q, {
+        method: 'POST',
+        headers: {
+          'Content-Type': f.type || 'application/octet-stream',
+          'X-File-Name': encodeURIComponent(f.name),
+        },
+        body: f,                       // 原始字节，不经 FormData
+        busy: '上传中 ' + f.name,
+      });
+      toast(f.name + ' 上传成功');
+    } catch (err) { toast(f.name + '：' + err.message); }
   }
-  loadList();
+  await loadList();
 };
 
 // ===== 初始化 =====
 (async function init() {
   try { await loadSite(); } catch (e) { toast('站点加载失败：' + e.message); }
-  try { const d = await req('/me'); state.logged = !!d.ok; } catch (e) { state.logged = false; }
+  try { const d = await req('/me', { busy: '检查登录...' }); state.logged = !!d.ok; } catch (e) { state.logged = false; }
   setLogged(state.logged);
-  show('viewHome');
+  if (!location.hash) history.replaceState(null, '', '#/');
+  await route();
+  if (location.hash !== '#/admin') show('viewHome');
 })();

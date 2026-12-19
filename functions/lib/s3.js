@@ -79,11 +79,11 @@ export async function presignUrl(config, key, options = {}) {
   let pathForUrl;
   if (isPathStyle) {
     canonicalUri = `/${config.bucket}/${uriEncode(key, false)}`;
-    pathForUrl = `/${config.bucket}/${key.split('/').map(s => encodeURIComponent(s)).join('/')}`;
+    pathForUrl = `/${config.bucket}/${uriEncode(key, false)}`;
   } else {
     // virtual-host style: bucket.host
     canonicalUri = `/${uriEncode(key, false)}`;
-    pathForUrl = `/${key.split('/').map(s => encodeURIComponent(s)).join('/')}`;
+    pathForUrl = `/${uriEncode(key, false)}`;
   }
 
   // 查询参数
@@ -196,8 +196,8 @@ async function signAndFetch(config, { method, key = '', query = {}, headers = {}
   const authorization = `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${dateStamp}/${region}/${service}/aws4_request, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
   const reqUrl = isPathStyle
-    ? `${endpoint.replace(/\/$/, '')}/${config.bucket}/${key.split('/').map(s => encodeURIComponent(s)).join('/')}`
-    : `${url.protocol}//${config.bucket}.${host}/${key.split('/').map(s => encodeURIComponent(s)).join('/')}`;
+    ? `${endpoint.replace(/\/$/, '')}/${config.bucket}/${uriEncode(key, false)}`
+    : `${url.protocol}//${config.bucket}.${host}/${uriEncode(key, false)}`;
 
   const finalUrl = canonicalQueryString ? `${reqUrl}?${canonicalQueryString}` : reqUrl;
   const fetchHeaders = { ...allHeaders, authorization };

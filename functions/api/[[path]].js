@@ -68,7 +68,7 @@ export async function onRequest({ request, env, params }) {
       const body = await request.json().catch(() => ({}));
       if (!(await verifyPassword(env, body.password)))
         return jsonResp({ error: '密码错误，或管理员未配置 ADMIN_PASSWORD 环境变量' }, 401);
-      const token = await createToken(env, 'admin', 86400);
+      const token = await createToken(env, 'admin', 604800); // 7 天
       return jsonResp({ ok: true }, 200, { 'Set-Cookie': `cf_share_session=${token}; ${cookieOpts()}` });
     }
     if (p === '/logout' && method === 'POST')
@@ -133,19 +133,23 @@ export async function onRequest({ request, env, params }) {
     }
 
     /* ---------- 写操作：需登录 ---------- */
+    // 上传：前端 POST 原始字节（非 FormData），服务端读取后以 SigV4 PUT 转发到 S3
+    // 中文长文件名通过 X-File-Name（encodeURIComponent）传递，原样保留
     if (p === '/upload' && method === 'POST') {
       const auth = await requireAuth(request, env);
       if (!auth.ok) return auth.resp;
-      const form = await request.formData().catch(() => null);
-      const { st, s } = await useStorage(env, form?.get('storage'));
-      const file = form?.get('file');
-      if (!file || typeof file === 'string') return jsonResp({ error: '缺少文件' }, 400);
-      const prefix = joinSafe(st.root_path, normKey(form?.get('prefix') || ''));
-      const name = (file.name || 'unnamed').split('/').pop().split('\\').pop();
+      const { st, s } = await useStorage(env, query('storage'));
+      let name = '';
+      try { name = decodeURIComponent(request.headers.get('X-File-Name') || ''); }
+      catch (e) { return jsonResp({ error: '文件名编码无效' }, 400); }
+      name = String(name || '').split('/').pop().split('\\').pop() || 'unnamed';
+      const buf = await request.arrayBuffer();
+      const prefix = joinSafe(st.root_path, normKey(query('prefix')));
       const key = joinSafe(prefix, name);
       guardKey(st, key);
-      await putObject(s, key, await file.arrayBuffer(), file.type || 'application/octet-stream');
-      return jsonResp({ ok: true, key });
+      const ct = request.headers.get('Content-Type') || 'application/octet-stream';
+      await putObject(s, key, buf, ct);
+      return jsonResp({ ok: true, key, size: buf.byteLength });
     }
 
     if (p === '/rename' && method === 'POST') {

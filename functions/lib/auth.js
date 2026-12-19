@@ -65,7 +65,7 @@ export async function verifyToken(env, token) {
 }
 
 export function cookieOpts() {
-  return 'HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400';
+  return 'HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=604800'; // 7 天
 }
 
 // 写操作（上传/删除/重命名）总是要求登录

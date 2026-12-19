@@ -59,9 +59,16 @@ wrangler pages deploy public
 | `ADMIN_PASSWORD` | 是 | 后台密码，未设置无法登录后台 |
 | `SESSION_SECRET` | 建议 | 会话签名密钥；不设则用密码派生 |
 
+登录写入 `HttpOnly; Secure; SameSite=Strict` Cookie `cf_share_session`，**有效期 7 天**（token exp 与 Max-Age 均为 604800 秒）。
+
+## 路由与加载
+- 点右上角齿轮进入 **`/#/admin`**（hash 路由，刷新可保持后台）；点标题回 `#/`，退出登录也会离开后台
+- 未登录直接访问 `/#/admin` 会弹出登录框，登录成功自动进入后台
+- 所有异步动作（站点、目录、预览、登录、后台读写、上传、删除、重命名）统一显示**全局转圈遮罩**，目录浏览额外保留骨架屏
+
 ## 使用流程
 1. 访问站点 → 右上角钥匙图标 → 输入 `ADMIN_PASSWORD`
-2. 齿轮进后台 → **添加存储**
+2. 齿轮进后台（`/#/admin`）→ **添加存储**
 3. 填挂载路径（如 `/公共`）、Endpoint/Bucket/Region/AK/SK
    - R2：`https://<account-id>.r2.cloudflarestorage.com`、Region `auto`、勾选 Path-Style
    - 桶内根路径：只分享桶里某个文件夹就填它（如 `public/share`），留空为整桶
@@ -87,7 +94,7 @@ wrangler pages deploy public
 | `GET /api/url?storage=&key=&inline=` | 公开 | CDN / 签名链接 |
 | `GET /api/text?storage=&key=` | 公开 | 文本预览（≤512KB） |
 | `POST /api/login`、`/logout`、`GET /api/me` | 公开 | Cookie 会话 |
-| `POST /api/upload` | 登录 | 表单 `storage` + `prefix` + `file` |
+| `POST /api/upload?storage=&prefix=` | 登录 | 请求体为**文件原始字节**（非 FormData），`X-File-Name` 传编码后的文件名，服务端 SigV4 PUT 转发到 S3 |
 | `POST /api/rename` | 登录 | `{storage,key,name}` |
 | `POST /api/delete` | 登录 | `{storage,key}` |
 | `GET /api/config`、`POST /api/config` | 登录 | 站点标题 |

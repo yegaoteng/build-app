@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3b9eff">
 <title>Cloud Share · 轻量文件分享</title>
-<link rel="stylesheet" href="/css/style.v2.css">
+<link rel="stylesheet" href="/css/style.v3.css">
 </head>
 <body>
 
@@ -167,7 +167,12 @@
   </div>
 </div>
 
+<!-- 全局加载转圈（所有异步动作统一使用） -->
+<div id="busy" class="busy hidden" aria-live="polite">
+  <div class="busy-box"><span class="ring"></span><span class="txt" id="busyTxt">加载中...</span></div>
+</div>
+
 <input type="file" id="fileInput" class="hidden" multiple>
-<script src="/js/app.v2.js"></script>
+<script src="/js/app.v3.js"></script>
 </body>
 </html>

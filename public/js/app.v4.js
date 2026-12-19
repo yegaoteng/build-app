@@ -1,4 +1,5 @@
 // Cloud Share 前端 · OpenList 风格：存储即挂载路径，可多桶，CDN 随存储配置
+// 路由：真实路径 /挂载路径/子文件夹（History API，不刷新页面）；后台 /#/admin
 // 鉴权走 HttpOnly Cookie（cf_share_session，7 天），前端不保存任何 token / 密码
 const $ = (id) => document.getElementById(id);
 const ICONS = ['folder', 'image', 'video', 'audio', 'pdf', 'archive', 'doc', 'box'];
@@ -7,7 +8,7 @@ const state = {
   logged: false,
   storages: [],
   tree: null,
-  vpath: [],          // 首页虚拟目录层级
+  vpath: [],          // 首页虚拟目录层级（不在任何存储内时）
   curStorage: null,   // 当前存储（public 对象）
   bpath: '',          // 桶内相对路径
   files: [], folders: [], loading: false,
@@ -70,27 +71,71 @@ function setLogged(on) {
 }
 function show(id) { ['viewHome', 'viewList', 'viewAdmin'].forEach(v => $(v).classList.toggle('hidden', v !== id)); }
 
-// ===== Hash 路由：/#/admin 进后台 =====
+// ===== 路由：真实路径 + History API，纯页面更新不刷新 =====
+function pathSegs() {
+  return location.pathname.split('/').filter(Boolean).map(s => {
+    try { return decodeURIComponent(s); } catch (e) { return s; }
+  });
+}
+const escSeg = (s) => encodeURIComponent(s);
+const toPath = (segs) => '/' + segs.map(escSeg).join('/');
+const storageBase = (s) => String(s?.mount_path || '').split('/').filter(Boolean);
+function storagePath(s) { return '/' + storageBase(s).map(escSeg).join('/'); }
+function listPath(extra = []) {
+  const segs = [...storageBase(state.curStorage), ...String(state.bpath || '').split('/').filter(Boolean), ...extra];
+  return '/' + segs.map(escSeg).join('/');
+}
+function navigate(path, replace = false) {
+  // pushState / replaceState 只改地址栏，不触发请求、不刷新浏览器
+  history[replace ? 'replaceState' : 'pushState'](null, '', path);
+  if (location.hash && !path.includes('#')) history.replaceState(null, '', path);
+  route();
+}
 function goAdmin() {
-  if (location.hash === '#/admin') route();
-  else location.hash = '#/admin';
+  if (location.pathname !== '/' || location.search) history.replaceState(null, '', '/');
+  if (location.hash !== '#/admin') location.hash = '#/admin';
+  else route();
 }
-function goHome() {
-  state.vpath = [];
-  renderHome();
-  show('viewHome');
-  if (location.hash !== '#/') location.hash = '#/';
-}
+function goHome() { navigate('/'); }
+
 async function route() {
+  // 后台优先（/#/admin）
   if (location.hash === '#/admin') {
     if (!state.logged) { openLogin(); return; }
     await withBusy('加载后台...', () => loadAdmin());
     show('viewAdmin');
+    return;
+  }
+  const segs = pathSegs();
+  if (!segs.length) {
+    state.vpath = []; state.curStorage = null; state.bpath = '';
+    show('viewHome'); renderHome();
+    return;
+  }
+  // 最长匹配挂载路径：/媒体/视频专区/子目录 → 该存储 + 桶内路径 子目录
+  let best = null, bestLen = 0;
+  for (const s of state.storages) {
+    const parts = storageBase(s);
+    if (parts.length > 0 && parts.length <= segs.length
+      && parts.every((p, i) => p === segs[i]) && parts.length > bestLen) {
+      best = s; bestLen = parts.length;
+    }
+  }
+  if (best) {
+    state.curStorage = best;
+    state.bpath = segs.slice(bestLen).join('/');
+    state.vpath = [];
+    show('viewList');
+    await loadList();
   } else {
-    if (!$('viewAdmin').classList.contains('hidden')) goHome();
+    state.vpath = segs;
+    state.curStorage = null; state.bpath = '';
+    show('viewHome'); renderHome();
+    if (!nodeAt(segs)) toast('路径不存在：/' + segs.join('/'));
   }
 }
 window.addEventListener('hashchange', route);
+window.addEventListener('popstate', route);
 
 // ===== 站点 / 虚拟目录树 =====
 async function loadSite() {
@@ -107,7 +152,7 @@ async function loadSite() {
 function buildTree(storages) {
   const root = { name: '', children: new Map(), storage: null };
   for (const s of storages) {
-    const parts = String(s.mount_path || '/').split('/').filter(Boolean);
+    const parts = storageBase(s);
     if (!parts.length) continue;
     let node = root;
     parts.forEach((seg, i) => {
@@ -120,6 +165,7 @@ function buildTree(storages) {
 }
 function nodeAt(vpath) {
   let n = state.tree;
+  if (!n) return null;
   for (const seg of vpath) { n = n.children.get(seg); if (!n) break; }
   return n;
 }
@@ -136,8 +182,7 @@ function renderHome() {
     crumb.innerHTML = html;
     crumb.querySelectorAll('.crumb').forEach(c => c.onclick = () => {
       const i = Number(c.dataset.i);
-      state.vpath = i < 0 ? [] : state.vpath.slice(0, i + 1);
-      renderHome();
+      navigate(i < 0 ? '/' : toPath(state.vpath.slice(0, i + 1)));
     });
   }
 
@@ -160,13 +205,8 @@ function renderHome() {
   }).join('');
   $('mountGrid').querySelectorAll('.mount-card').forEach(c => c.onclick = () => {
     const it = items[Number(c.dataset.i)];
-    if (it.isSelf || (it.storage && it.children.size === 0)) {
-      state.curStorage = it.storage; state.bpath = '';
-      show('viewList'); loadList();
-    } else {
-      state.vpath.push(it.name);
-      renderHome();
-    }
+    if (it.isSelf || (it.storage && it.children.size === 0)) navigate(storagePath(it.storage));
+    else navigate(toPath([...state.vpath, it.name]));
   });
   $('homeEmpty').classList.toggle('hidden', items.length > 0);
 }
@@ -205,8 +245,8 @@ function renderBreadcrumb() {
   $('breadcrumb').innerHTML = html;
   $('breadcrumb').querySelectorAll('.crumb').forEach(c => c.onclick = () => {
     const i = Number(c.dataset.i);
-    if (i < 0) { state.vpath = String(mount).split('/').filter(Boolean).slice(0, -1); show('viewHome'); renderHome(); }
-    else { state.bpath = rel.slice(0, i + 1).join('/'); loadList(); }
+    if (i < 0) navigate('/' + storageBase(state.curStorage).slice(0, -1).map(escSeg).join('/'));
+    else navigate(toPath([...storageBase(state.curStorage), ...rel.slice(0, i + 1)]));
   });
 }
 
@@ -232,7 +272,6 @@ function renderList() {
   });
   state.files.forEach(f => {
     const i = idx++;
-    // 下载按钮任何状态都有；登录后追加预览 / 重命名 / 删除
     const ops = `<button class="op download" data-act="dl" title="下载"><svg class="ic16"><use href="#i-download"></use></svg></button>`
       + (state.logged
         ? `<button class="op" data-act="view" title="预览"><svg class="ic16"><use href="#i-eye"></use></svg></button>
@@ -254,7 +293,7 @@ function renderList() {
     row.onclick = (e) => {
       const btn = e.target.closest('.op');
       if (btn) { e.stopPropagation(); handleAct(btn.dataset.act, f); return; }
-      if (isFolder) { state.bpath = state.bpath ? state.bpath + '/' + f.name : f.name; loadList(); }
+      if (isFolder) navigate(listPath([f.name]));
       else preview(f);
     };
     row.ondblclick = () => { if (!isFolder) preview(f); };
@@ -334,26 +373,30 @@ $('viewerClose').onclick = () => { $('viewer').classList.add('hidden'); $('viewe
 $('viewer').onclick = (e) => { if (e.target === $('viewer')) $('viewerClose').click(); };
 $('btnBack').onclick = () => {
   if (state.loading) return;
-  const p = String(state.bpath).split('/').filter(Boolean);
-  if (p.length) { p.pop(); state.bpath = p.join('/'); loadList(); }
-  else { state.vpath = String(state.curStorage?.mount_path || '').split('/').filter(Boolean).slice(0, -1); show('viewHome'); renderHome(); }
+  const rel = String(state.bpath || '').split('/').filter(Boolean);
+  if (rel.length) navigate(toPath([...storageBase(state.curStorage), ...rel.slice(0, -1)]));
+  else navigate('/' + storageBase(state.curStorage).slice(0, -1).map(escSeg).join('/'));
 };
 
 // ===== 登录（Cookie 会话 7 天，密码只存环境变量） =====
 function openLogin() { $('loginModal').classList.remove('hidden'); $('pwInput').value = ''; setTimeout(() => $('pwInput').focus(), 60); }
-function closeLogin() {
+function closeLogin(skipRoute = false) {
   $('loginModal').classList.add('hidden');
-  if (location.hash === '#/admin') location.hash = '#/';
+  if (location.hash === '#/admin') {
+    history.replaceState(null, '', '/');
+    if (!skipRoute) route();
+  }
 }
 $('btnLogin').onclick = () => state.logged ? doLogout() : openLogin();
 $('pwSubmit').onclick = async () => {
   const pw = $('pwInput').value;
   if (!pw) return toast('请输入密码');
+  const wasAdmin = location.hash === '#/admin';
   try {
     await req('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: pw }), busy: '登录中...' });
-    setLogged(true); closeLogin(); toast('登录成功'); renderList();
-    if (location.hash === '#/admin') route();
+    setLogged(true); closeLogin(wasAdmin); toast('登录成功'); renderList();
+    if (wasAdmin) location.hash = '#/admin';   // hashchange → 自动进后台
   } catch (e) { toast(e.message); }
 };
 $('pwInput').keydown = (e) => { if (e.key === 'Enter') $('pwSubmit').click(); };
@@ -484,46 +527,53 @@ $('storageForm').onsubmit = async (e) => {
   }
 };
 
-// ===== 上传：预签名 PUT URL 直传 S3，CORS 不通时回退 Worker 代理 =====
-// 签名放在 query（X-Amz-Signature），不依赖 Authorization 头，避免被 CDN/代理剥离
+// ===== 上传：只走 Worker 代理，XHR 上报真实进度 =====
+function setProgress(loaded, total) {
+  const r = total > 0 ? Math.min(1, loaded / total) : 0;
+  $('upBar').style.width = (r * 100).toFixed(1) + '%';
+  $('upPct').textContent = Math.round(r * 100) + '%';
+  $('upBytes').textContent = fmtSize(loaded) + ' / ' + fmtSize(total);
+}
+function uploadFile(file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const q = '/api/upload?storage=' + encodeURIComponent(state.curStorage.id)
+      + '&prefix=' + encodeURIComponent(state.bpath || '');
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', q, true);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+    xhr.onload = () => {
+      let d = {};
+      try { d = JSON.parse(xhr.responseText); } catch (e) { /* 非 JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300 && d.ok !== false) resolve(d);
+      else reject(new Error(d.error || ('HTTP ' + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error('网络错误'));
+    xhr.onabort = () => reject(new Error('已取消'));
+    xhr.send(file);
+  });
+}
+
 $('btnUpload').onclick = () => { if (state.logged) $('fileInput').click(); };
 $('fileInput').onchange = async (e) => {
   const files = [...e.target.files]; e.target.value = '';
   if (!files.length || !state.curStorage) return;
-  for (const f of files) {
-    const ct = f.type || 'application/octet-stream';
+  $('uploadPanel').classList.remove('hidden');
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    $('upCount').textContent = (i + 1) + ' / ' + files.length;
+    $('upName').textContent = f.name;
+    setProgress(0, f.size || 0);
     try {
-      // 1) 取预签名 PUT URL
-      const meta = await req('/upload-url', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          storage: state.curStorage.id, prefix: state.bpath || '',
-          name: f.name, contentType: ct,
-        }), busy: '准备上传 ' + f.name,
-      });
-      // 2) 浏览器直传 S3（原始字节，中文名由后端编码进签名 URL）
-      let ok = false, directErr = '';
-      try {
-        const r = await fetch(meta.url, { method: 'PUT', headers: meta.headers, body: f });
-        if (r.ok) ok = true;
-        else directErr = 'HTTP ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 160);
-      } catch (err) { directErr = err?.message || '网络/CORS 阻止直传'; }
-
-      // 3) 直传失败（多为桶未开 CORS）→ Worker 用同一预签名方式代传
-      if (!ok) {
-        const q = '/upload?storage=' + encodeURIComponent(state.curStorage.id)
-          + '&prefix=' + encodeURIComponent(state.bpath || '');
-        await req(q, {
-          method: 'POST',
-          headers: { 'Content-Type': ct, 'X-File-Name': encodeURIComponent(f.name) },
-          body: f, busy: '代理上传中 ' + f.name,
-        });
-      }
-      toast(f.name + ' 上传成功' + (directErr ? '（直传不可用，已走代理）' : ''));
-    } catch (err) {
-      toast(f.name + '：' + err.message);
-    }
+      await uploadFile(f, setProgress);
+      setProgress(f.size || 0, f.size || 0);
+      toast(f.name + ' 上传成功');
+    } catch (err) { toast(f.name + '：' + err.message); }
   }
+  $('upName').textContent = '上传完成';
+  setTimeout(() => $('uploadPanel').classList.add('hidden'), 800);
   await loadList();
 };
 
@@ -532,7 +582,5 @@ $('fileInput').onchange = async (e) => {
   try { await loadSite(); } catch (e) { toast('站点加载失败：' + e.message); }
   try { const d = await req('/me', { busy: '检查登录...' }); state.logged = !!d.ok; } catch (e) { state.logged = false; }
   setLogged(state.logged);
-  if (!location.hash) history.replaceState(null, '', '#/');
   await route();
-  if (location.hash !== '#/admin') show('viewHome');
 })();

@@ -62,9 +62,11 @@ wrangler pages deploy public
 登录写入 `HttpOnly; Secure; SameSite=Strict` Cookie `cf_share_session`，**有效期 7 天**（token exp 与 Max-Age 均为 604800 秒）。
 
 ## 路由与加载
-- 点右上角齿轮进入 **`/#/admin`**（hash 路由，刷新可保持后台）；点标题回 `#/`，退出登录也会离开后台
+- **挂载路径用真实网页链接**：`/挂载路径/文件夹`（可多级），例如 `/公共`、`/媒体/视频专区/子目录`。点击卡片、文件夹、面包屑、返回都用 `history.pushState` 改地址栏并**只更新页面内容，不刷新浏览器**；浏览器前进/后退通过 `popstate` 同步视图
+- 直接打开或刷新深链接也不会 404：`public/_redirects` 的 `/* /index.html 200` 做 SPA 回退，`public/_routes.json` 限定 Functions 只处理 `/api/*`
+- 点右上角齿轮进入 **`/#/admin`**（hash 路由，刷新可保持后台）；点标题回 `/`，退出登录也会离开后台
 - 未登录直接访问 `/#/admin` 会弹出登录框，登录成功自动进入后台
-- 所有异步动作（站点、目录、预览、登录、后台读写、上传、删除、重命名）统一显示**全局转圈遮罩**，目录浏览额外保留骨架屏
+- 所有异步动作统一显示**全局转圈遮罩**，目录浏览额外保留骨架屏，上传显示**进度条**（文件名、百分比、已传/总字节、多文件计数）
 
 ## 使用流程
 1. 访问站点 → 右上角钥匙图标 → 输入 `ADMIN_PASSWORD`
@@ -94,27 +96,21 @@ wrangler pages deploy public
 | `GET /api/url?storage=&key=&inline=` | 公开 | CDN / 签名链接 |
 | `GET /api/text?storage=&key=` | 公开 | 文本预览（≤512KB） |
 | `POST /api/login`、`/logout`、`GET /api/me` | 公开 | Cookie 会话 |
-| `POST /api/upload-url` | 登录 | `{storage,prefix,name,contentType}` → 返回**预签名 PUT URL**（`X-Amz-Signature` 在 query，有效期 3600s） |
-| `POST /api/upload?storage=&prefix=` | 登录 | 代理回退：请求体为**文件原始字节**（非 FormData），`X-File-Name` 传编码后的文件名，Worker 用预签名 PUT URL 转发到 S3 |
-
-### 上传为什么用预签名 URL
-之前服务端用 `Authorization` 头做 SigV4 PUT，经过多层 CDN/代理时该头可能被剥离或改写，S3 收到无签名请求直接返回 `403 AccessDenied`。改为预签名后**签名在 query string**，不受请求头改写影响。
-
-流程：
-```
-前端 → POST /api/upload-url  （拿预签名 PUT URL）
-     → PUT {URL} 直传 S3（原始字节，不经 Worker）
-     → 若 CORS / 403 / 网络失败 → 自动回退 POST /api/upload 由 Worker 代 PUT
-```
-中文长文件名保留（后端编码进签名 URL 的 path）。想让直传生效，需在桶上开 CORS（R2 示例）：
-```json
-[{"AllowedOrigins":["https://你的域名"],"AllowedMethods":["GET","PUT","HEAD"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3600}]
-```
-不开也能用，只是走代理回退。若代理仍返回 `403 AccessDenied`，说明 API Token 没有写权限，需在 R2 → Manage R2 API Tokens 重建并选 **Object Read & Write**。
+| `POST /api/upload?storage=&prefix=` | 登录 | **代理上传**：请求体为文件原始字节（非 FormData），`X-File-Name` 传编码后的文件名 |
 | `POST /api/rename` | 登录 | `{storage,key,name}` |
 | `POST /api/delete` | 登录 | `{storage,key}` |
 | `GET /api/config`、`POST /api/config` | 登录 | 站点标题 |
 | `GET/POST /api/storages`、`PUT/DELETE /api/storages/:id` | 登录 | 存储 CRUD（不回显密钥原文） |
+
+### 上传链路（只走代理）
+```
+前端 XHR POST /api/upload（原始字节，X-File-Name 带中文名）
+  → Worker 生成预签名 PUT URL（X-Amz-Signature 在 query）→ PUT 到 S3
+  → xhr.upload.onprogress 回传进度，前端渲染进度条
+```
+签名放在 query 而非 `Authorization` 头，避免被多层 CDN/代理剥离导致 `403 AccessDenied`；中文长文件名编码进签名 URL 的 path 原样保留。不给桶配 CORS 也能用，因为浏览器只与本站交互。
+
+若仍返回 `403 AccessDenied`，说明 API Token 没有写权限：R2 → Manage R2 API Tokens 重建并选 **Object Read & Write**，把新 AK/SK 填回该存储配置。
 
 ## testindex 演示站
 `demo/index.html` 是纯前端演示，不连 D1/S3，内置 5 条模拟「存储」，同样展示挂载路径虚拟目录树、骨架加载、SVG 图标、手机适配、登录后高级按钮：

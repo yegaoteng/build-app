@@ -96,13 +96,18 @@ export async function presignUrl(config, key, options = {}) {
     ...extraQuery,
   };
   // 排序并编码
+  // PUT 预签名时把 Content-Type 一起签进去，避免前端/代理 PUT 时头不匹配
+  const signedHeaders = contentType ? 'content-type;host' : 'host';
+  queryParams['X-Amz-SignedHeaders'] = signedHeaders;
+  const canonicalHeaders = contentType
+    ? `content-type:${contentType}\nhost:${host}\n`
+    : `host:${host}\n`;
+
   const sortedKeys = Object.keys(queryParams).sort();
   const canonicalQueryString = sortedKeys
     .map(k => `${uriEncode(k)}=${uriEncode(queryParams[k])}`)
     .join('&');
 
-  const canonicalHeaders = `host:${host}\n`;
-  const signedHeaders = 'host';
   const payloadHash = 'UNSIGNED-PAYLOAD';
 
   const canonicalRequest = [
@@ -291,13 +296,9 @@ function normalizeEndpoint(endpoint) {
   return e.replace(/\/$/, '');
 }
 
-// --- 获取上传预签名 URL ---
-export async function presignUploadUrl(config, key, contentType) {
-  return await presignUrl(config, key, {
-    method: 'PUT',
-    expiresIn: 900,
-    contentType,
-  });
+// --- 获取上传预签名 URL（签名放在 query，不经 Authorization 头） ---
+export async function presignUploadUrl(config, key, contentType, expiresIn = 3600) {
+  return await presignUrl(config, key, { method: 'PUT', expiresIn, contentType });
 }
 
 /* ============================================================
@@ -388,16 +389,28 @@ export async function presignedGetUrl(s, key, expiresIn = 86400, extra = {}) {
   return presignUrl(cfg, key, { method: 'GET', expiresIn, extraQuery });
 }
 
-export async function putObject(s, key, body, contentType = 'application/octet-stream') {
-  const { response } = await s3Request(s, 'PUT', key, {
+// 基于 D1 settings 行生成预签名 PUT URL
+export async function presignedPutUrl(s, key, contentType, expiresIn = 3600) {
+  return presignUploadUrl(toS3Config(s), key, contentType, expiresIn);
+}
+
+// 用预签名 URL 做 PUT（签名在 query，兼容会剥离 Authorization 头的 CDN / 代理）
+export async function putObjectPresigned(s, key, body, contentType) {
+  const url = await presignedPutUrl(s, key, contentType);
+  const res = await fetch(url, {
+    method: 'PUT',
     headers: { 'Content-Type': contentType },
     body,
   });
-  if (!response.ok) {
-    const t = await response.text().catch(() => '');
-    throw new Error(`上传失败 ${response.status}: ${t}`);
+  if (!res.ok) {
+    const t = await res.text().catch(() => '');
+    throw new Error(`上传失败 ${res.status}: ${t}`);
   }
   return true;
+}
+
+export async function putObject(s, key, body, contentType = 'application/octet-stream') {
+  return putObjectPresigned(s, key, body, contentType);
 }
 
 // 兼容旧命名

@@ -2,7 +2,7 @@
 // OpenList 风格：一条「存储」= 挂载路径 + 桶配置 + 该桶的 CDN/签名配置
 import {
   jsonResp, s3Request, listObjects, deleteObjectByKey, copyObject,
-  headObject, publicUrl, presignedGetUrl, putObject,
+  headObject, publicUrl, presignedGetUrl, putObject, presignedPutUrl,
 } from '../lib/s3.js';
 import {
   getSiteTitle, setSiteTitle, listStorages, getStorage, createStorage,
@@ -133,7 +133,23 @@ export async function onRequest({ request, env, params }) {
     }
 
     /* ---------- 写操作：需登录 ---------- */
-    // 上传：前端 POST 原始字节（非 FormData），服务端读取后以 SigV4 PUT 转发到 S3
+    // 预签名上传 URL：签名在 query（X-Amz-Signature），避开 Authorization 头被 CDN/代理剥离
+    // 前端拿到后可直接 PUT 到 S3；CORS 不通时回退 /api/upload 由 Worker 用同一预签名 URL 代传
+    if (p === '/upload-url' && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if (!auth.ok) return auth.resp;
+      const body = await request.json().catch(() => ({}));
+      const { st } = await useStorage(env, body.storage);
+      let name = String(body.name || '').split('/').pop().split('\\').pop() || 'unnamed';
+      const prefix = joinSafe(st.root_path, normKey(body.prefix || ''));
+      const key = joinSafe(prefix, name);
+      guardKey(st, key);
+      const ct = String(body.contentType || 'application/octet-stream');
+      const url = await presignedPutUrl(toS3Settings(st), key, ct, 3600);
+      return jsonResp({ url, key, method: 'PUT', expiresIn: 3600, headers: { 'Content-Type': ct } });
+    }
+
+    // 上传：前端 POST 原始字节（非 FormData），Worker 用预签名 PUT URL 转发到 S3
     // 中文长文件名通过 X-File-Name（encodeURIComponent）传递，原样保留
     if (p === '/upload' && method === 'POST') {
       const auth = await requireAuth(request, env);

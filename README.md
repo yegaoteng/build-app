@@ -94,7 +94,23 @@ wrangler pages deploy public
 | `GET /api/url?storage=&key=&inline=` | 公开 | CDN / 签名链接 |
 | `GET /api/text?storage=&key=` | 公开 | 文本预览（≤512KB） |
 | `POST /api/login`、`/logout`、`GET /api/me` | 公开 | Cookie 会话 |
-| `POST /api/upload?storage=&prefix=` | 登录 | 请求体为**文件原始字节**（非 FormData），`X-File-Name` 传编码后的文件名，服务端 SigV4 PUT 转发到 S3 |
+| `POST /api/upload-url` | 登录 | `{storage,prefix,name,contentType}` → 返回**预签名 PUT URL**（`X-Amz-Signature` 在 query，有效期 3600s） |
+| `POST /api/upload?storage=&prefix=` | 登录 | 代理回退：请求体为**文件原始字节**（非 FormData），`X-File-Name` 传编码后的文件名，Worker 用预签名 PUT URL 转发到 S3 |
+
+### 上传为什么用预签名 URL
+之前服务端用 `Authorization` 头做 SigV4 PUT，经过多层 CDN/代理时该头可能被剥离或改写，S3 收到无签名请求直接返回 `403 AccessDenied`。改为预签名后**签名在 query string**，不受请求头改写影响。
+
+流程：
+```
+前端 → POST /api/upload-url  （拿预签名 PUT URL）
+     → PUT {URL} 直传 S3（原始字节，不经 Worker）
+     → 若 CORS / 403 / 网络失败 → 自动回退 POST /api/upload 由 Worker 代 PUT
+```
+中文长文件名保留（后端编码进签名 URL 的 path）。想让直传生效，需在桶上开 CORS（R2 示例）：
+```json
+[{"AllowedOrigins":["https://你的域名"],"AllowedMethods":["GET","PUT","HEAD"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3600}]
+```
+不开也能用，只是走代理回退。若代理仍返回 `403 AccessDenied`，说明 API Token 没有写权限，需在 R2 → Manage R2 API Tokens 重建并选 **Object Read & Write**。
 | `POST /api/rename` | 登录 | `{storage,key,name}` |
 | `POST /api/delete` | 登录 | `{storage,key}` |
 | `GET /api/config`、`POST /api/config` | 登录 | 站点标题 |

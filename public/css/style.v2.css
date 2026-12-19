@@ -14,7 +14,7 @@
   --radius: 14px;
   --danger: #ff5b5b;
   --success: #34c759;
-  --topbar-h: 56px;
+  --topbar-h: 48px;
   --t: .22s cubic-bezier(.4, 0, .2, 1);
 }
 
@@ -40,7 +40,15 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .ic36 { width: 36px; height: 36px; stroke-width: 1.5; }
 .file-icon svg { width: 26px; height: 26px; stroke-width: 1.5; }
 .mount-icon svg { width: 38px; height: 38px; stroke-width: 1.4; }
-.btn svg, .file-btn svg { flex-shrink: 0; }
+.btn svg, .file-btn svg, .op svg, .sc-ic svg, .sc-ops svg {
+  flex-shrink: 0; display: block; pointer-events: none;
+}
+/* 所有图标按钮里的 svg 统一尺寸与居中，避免默认 300x150 撑破布局 */
+.op svg, .btn svg, .sc-ic svg, .panel h2 svg, .sec-head svg { width: 18px; height: 18px; }
+.op .ic16, .btn .ic16, .sc-ic .ic16 { width: 16px; height: 16px; }
+.op .ic18, .btn .ic18 { width: 18px; height: 18px; }
+.sc-ic svg { width: 20px; height: 20px; }
+.fab svg { width: 24px; height: 24px; }
 
 /* ---------- 顶栏 ---------- */
 .topbar {
@@ -77,10 +85,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .hero {
   background: linear-gradient(135deg, var(--primary-light), #d7ecff);
   border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 20px 18px; margin-bottom: 14px;
+  padding: 11px 14px; margin-bottom: 12px;
 }
-.hero h1 { font-size: 20px; margin-bottom: 6px; }
-.hero p { font-size: 13px; color: var(--text-soft); line-height: 1.6; }
+.hero h1 { font-size: 17px; margin-bottom: 4px; }
+.hero p { font-size: 12px; color: var(--text-soft); line-height: 1.5; }
 
 .mount-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 12px; }
 .mount-card {
@@ -246,6 +254,35 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .tag.off { background: #eef1f4; color: var(--text-soft); }
 .storage-card .sc-ops { display: flex; gap: 4px; flex-shrink: 0; }
 
+/* ---------- 全局加载转圈 ---------- */
+.busy {
+  position: fixed; inset: 0; z-index: 400; display: flex; align-items: center; justify-content: center;
+  background: rgba(15, 35, 55, .30); animation: fadeIn .16s ease;
+  padding: 16px;
+}
+.busy-box {
+  background: rgba(255,255,255,.97); border-radius: 16px; padding: 20px 26px;
+  display: flex; align-items: center; gap: 12px; min-width: 150px;
+  box-shadow: 0 10px 36px rgba(20,60,100,.22); animation: pop .2s cubic-bezier(.34,1.4,.64,1);
+}
+.busy-box .ring {
+  width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
+  border: 3px solid var(--border); border-top-color: var(--primary);
+  animation: spin .75s linear infinite;
+}
+.busy-box .txt { font-size: 13.5px; color: var(--text); font-weight: 500; }
+/* 行内小转圈（列表/卡片内） */
+.inline-ring {
+  display: inline-block; width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--primary);
+  animation: spin .75s linear infinite; vertical-align: -2px; margin-right: 6px;
+}
+.loading-ring {
+  width: 36px; height: 36px; border-radius: 50%;
+  border: 3px solid var(--border); border-top-color: var(--primary);
+  animation: spin .75s linear infinite;
+}
+
 /* ---------- 悬浮上传 ---------- */
 .fab {
   position: fixed; right: 16px; bottom: calc(20px + env(safe-area-inset-bottom));
@@ -275,6 +312,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   .mount-card { padding: 18px 8px; }
   .file-item { padding: 10px; gap: 9px; }
   .file-name { font-size: 14px; }
+  .file-ops { gap: 3px; }
+  .file-ops .op, .storage-card .sc-ops .op { width: 30px; height: 30px; border-radius: 8px; }
   .btn-txt { display: none; }
   .btn.ghost { padding: 7px 9px; }
   .btn.icon-only { padding: 0; width: 32px; height: 32px; }

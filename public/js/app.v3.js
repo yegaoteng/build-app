@@ -484,26 +484,45 @@ $('storageForm').onsubmit = async (e) => {
   }
 };
 
-// ===== 上传：原始字节 POST（服务端 SigV4 PUT 到 S3，中文名原样保留） =====
+// ===== 上传：预签名 PUT URL 直传 S3，CORS 不通时回退 Worker 代理 =====
+// 签名放在 query（X-Amz-Signature），不依赖 Authorization 头，避免被 CDN/代理剥离
 $('btnUpload').onclick = () => { if (state.logged) $('fileInput').click(); };
 $('fileInput').onchange = async (e) => {
   const files = [...e.target.files]; e.target.value = '';
   if (!files.length || !state.curStorage) return;
   for (const f of files) {
-    const q = '/upload?storage=' + encodeURIComponent(state.curStorage.id)
-      + '&prefix=' + encodeURIComponent(state.bpath || '');
+    const ct = f.type || 'application/octet-stream';
     try {
-      await req(q, {
-        method: 'POST',
-        headers: {
-          'Content-Type': f.type || 'application/octet-stream',
-          'X-File-Name': encodeURIComponent(f.name),
-        },
-        body: f,                       // 原始字节，不经 FormData
-        busy: '上传中 ' + f.name,
+      // 1) 取预签名 PUT URL
+      const meta = await req('/upload-url', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storage: state.curStorage.id, prefix: state.bpath || '',
+          name: f.name, contentType: ct,
+        }), busy: '准备上传 ' + f.name,
       });
-      toast(f.name + ' 上传成功');
-    } catch (err) { toast(f.name + '：' + err.message); }
+      // 2) 浏览器直传 S3（原始字节，中文名由后端编码进签名 URL）
+      let ok = false, directErr = '';
+      try {
+        const r = await fetch(meta.url, { method: 'PUT', headers: meta.headers, body: f });
+        if (r.ok) ok = true;
+        else directErr = 'HTTP ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 160);
+      } catch (err) { directErr = err?.message || '网络/CORS 阻止直传'; }
+
+      // 3) 直传失败（多为桶未开 CORS）→ Worker 用同一预签名方式代传
+      if (!ok) {
+        const q = '/upload?storage=' + encodeURIComponent(state.curStorage.id)
+          + '&prefix=' + encodeURIComponent(state.bpath || '');
+        await req(q, {
+          method: 'POST',
+          headers: { 'Content-Type': ct, 'X-File-Name': encodeURIComponent(f.name) },
+          body: f, busy: '代理上传中 ' + f.name,
+        });
+      }
+      toast(f.name + ' 上传成功' + (directErr ? '（直传不可用，已走代理）' : ''));
+    } catch (err) {
+      toast(f.name + '：' + err.message);
+    }
   }
   await loadList();
 };

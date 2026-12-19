@@ -7,7 +7,7 @@ import {
 import {
   getSiteTitle, setSiteTitle, listStorages, getStorage, createStorage,
   updateStorage, deleteStorage, publicStorage, adminStorage, toS3Settings,
-  joinSafe, normKey, assertKey,
+  joinSafe, normKey, assertKey, ensureDb,
 } from '../lib/db.js';
 import { verifyPassword, createToken, cookieOpts, passwordConfigured, requireAuth } from '../lib/auth.js';
 
@@ -50,6 +50,9 @@ export async function onRequest({ request, env, params }) {
   const query = (k) => url.searchParams.get(k) || '';
 
   try {
+    // 登录/登出/会话查询不依赖 D1；其余请求先确保表结构存在（部署即用，无需手工执行 schema.sql）
+    if (!['/login', '/logout', '/me'].includes(p)) await ensureDb(env.DB);
+
     /* ---------- 公开：站点信息（含存储挂载路径） ---------- */
     if (p === '/site' && method === 'GET') {
       const [site_title, storages] = await Promise.all([getSiteTitle(env.DB), listStorages(env.DB, true)]);

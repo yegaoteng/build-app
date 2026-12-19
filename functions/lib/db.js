@@ -193,6 +193,49 @@ export function assertKey(st, key) {
   return k === root || k.startsWith(root + '/');
 }
 
+// 自动建表：部署后无需手动执行 schema.sql，首个请求即完成初始化
+// D1 的 prepare 只支持单条语句，逐条执行；IF NOT EXISTS 保证幂等
+let dbInit = null;
+export function ensureDb(DB) {
+  if (!DB) return Promise.reject(new Error('D1 未绑定（Pages 项目 Settings → Bindings → D1，变量名 DB）'));
+  if (dbInit) return dbInit;
+  dbInit = (async () => {
+    const run = async (sql) => { await DB.prepare(sql).run(); };
+    await run(`CREATE TABLE IF NOT EXISTS settings (
+      id TEXT PRIMARY KEY, site_title TEXT NOT NULL DEFAULT 'Cloud Share',
+      s3_endpoint TEXT NOT NULL DEFAULT '', s3_bucket TEXT NOT NULL DEFAULT '',
+      s3_region TEXT NOT NULL DEFAULT 'auto', s3_access_key TEXT NOT NULL DEFAULT '',
+      s3_secret_key TEXT NOT NULL DEFAULT '', s3_path_style INTEGER NOT NULL DEFAULT 1,
+      cdn_base TEXT NOT NULL DEFAULT '', cdn_enabled INTEGER NOT NULL DEFAULT 0,
+      sign_expires INTEGER NOT NULL DEFAULT 86400, force_download INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0)`);
+    await run(`INSERT OR IGNORE INTO settings (id, site_title) VALUES ('main', 'Cloud Share')`);
+    await run(`CREATE TABLE IF NOT EXISTS storages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mount_path TEXT NOT NULL UNIQUE,
+      driver TEXT NOT NULL DEFAULT 's3',
+      bucket TEXT NOT NULL DEFAULT '',
+      endpoint TEXT NOT NULL DEFAULT '',
+      region TEXT NOT NULL DEFAULT 'auto',
+      access_key TEXT NOT NULL DEFAULT '',
+      secret_key TEXT NOT NULL DEFAULT '',
+      path_style INTEGER NOT NULL DEFAULT 1,
+      root_path TEXT NOT NULL DEFAULT '',
+      cdn_base TEXT NOT NULL DEFAULT '',
+      cdn_enabled INTEGER NOT NULL DEFAULT 0,
+      sign_expires INTEGER NOT NULL DEFAULT 86400,
+      force_download INTEGER NOT NULL DEFAULT 0,
+      icon TEXT NOT NULL DEFAULT 'folder',
+      sort INTEGER NOT NULL DEFAULT 0,
+      remark TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0)`);
+    await run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_storages_mount ON storages(mount_path)`);
+  })().catch(e => { dbInit = null; throw e; });
+  return dbInit;
+}
+
 // 旧版（单桶 settings + mounts 表）自动迁移：仅在 storages 为空时尝试
 async function ensureMigrated(DB) {
   try {

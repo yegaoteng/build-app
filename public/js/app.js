@@ -322,7 +322,7 @@ async function loadAdmin() {
     const d = await req('/storages');
     adminStorages = d.storages || [];
     renderStorageList();
-  } catch (e) { toast('读取配置失败：' + e.message); }
+  } catch (e) { $('adminMsg').textContent = '读取配置失败：' + e.message; toast('读取配置失败：' + e.message); }
 }
 
 function renderStorageList() {
@@ -381,12 +381,16 @@ function fillForm(s) {
   $('storageEditor').classList.remove('hidden');
   $('sMount').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
-$('btnNewStorage').onclick = () => {
+function openEditor() {
   formDefaults();
   $('editorTitle').textContent = '添加存储';
   $('storageEditor').classList.remove('hidden');
-  $('sMount').focus(); $('sMount').scrollIntoView({ behavior: 'smooth', block: 'center' });
-};
+  $('adminMsg').textContent = '';
+  toast('已展开，向下填写存储配置');
+  try { $('sMount').scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { /* 忽略 */ }
+  setTimeout(() => { try { $('sMount').focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } }, 260);
+}
+$('btnNewStorage').addEventListener('click', openEditor);
 $('sCancel').onclick = () => $('storageEditor').classList.add('hidden');
 
 $('storageForm').onsubmit = async (e) => {
@@ -408,7 +412,10 @@ $('storageForm').onsubmit = async (e) => {
     else await req('/storages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     toast('存储已保存'); $('storageEditor').classList.add('hidden');
     await loadAdmin(); await loadSite();
-  } catch (err) { toast('保存失败：' + err.message); }
+  } catch (err) {
+    $('adminMsg').textContent = '保存失败：' + err.message;
+    toast('保存失败：' + err.message);
+  }
 };
 
 // ===== 上传 =====

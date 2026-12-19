@@ -18,13 +18,13 @@
 
 ## 部署
 
-### 1. 建库并导表（更新代码后要重新执行一次）
+### 1. 建库（必须），导表（可选）
 ```bash
 wrangler d1 create share-db
-wrangler d1 execute share-db --file=./schema.sql --remote
 ```
-`schema.sql` 幂等：只新增 `storages` 表，旧 `settings` / `mounts` 表不删除。
-若 `storages` 为空且旧 `settings` 里填过单桶配置、旧 `mounts` 有记录，后端会自动迁移成多条存储（无需手工导数据）。
+后端在首个 `/api` 请求时会自动执行 `CREATE TABLE IF NOT EXISTS settings/storages` 并插入默认行，**不再需要手动跑 `schema.sql`**；换库或重建库后同样自动初始化。
+如需用命令行预先建表，可执行 `wrangler d1 execute share-db --file=./schema.sql --remote`（幂等）。
+若 `storages` 为空且旧 `settings` 里填过单桶配置、旧 `mounts` 有记录，后端会自动迁移成多条存储。
 
 ### 2. GitHub 集成部署（推荐）
 1. **Workers & Pages → Create → Pages → Connect to Git**

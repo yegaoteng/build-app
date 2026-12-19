@@ -1,44 +1,26 @@
-// Cloud Share 前端 · 与 functions/api/[[path]].js 契约严格对齐
-// 鉴权走 HttpOnly Cookie（cf_share_session），前端不保存任何 token
+// Cloud Share 前端 · OpenList 风格：存储即挂载路径，可多桶，CDN 随存储配置
+// 鉴权走 HttpOnly Cookie（cf_share_session），前端不保存任何 token / 密码
 const $ = (id) => document.getElementById(id);
 const ICONS = ['folder', 'image', 'video', 'audio', 'pdf', 'archive', 'doc', 'box'];
 
 const state = {
   logged: false,
-  mounts: [],
-  curMount: null,     // 当前挂载对象 {id,name,path,icon}
-  path: '',           // 相对挂载前缀的路径，如 "图片素材"
-  files: [],
-  folders: [],
-  loading: false,
+  storages: [],
+  tree: null,
+  vpath: [],          // 首页虚拟目录层级
+  curStorage: null,   // 当前存储（public 对象）
+  bpath: '',          // 桶内相对路径
+  files: [], folders: [], loading: false,
 };
 
-function svgIcon(name, cls = '') {
-  return `<svg class="${cls}" viewBox="0 0 24 24"><use href="#i-${ICONS.includes(name) ? name : 'box'}"></use></svg>`;
-}
-
-function shortPath(p) {
-  const s = String(p || '').replace(/^\/+|\/+$/g, '');
-  if (!s) return '根目录';
-  const a = s.split('/').filter(Boolean);
-  return a[a.length - 1];
-}
-
-// 当前目录的完整 key 前缀（用于重命名 prefix、上传 prefix）
-function fullPrefix() {
-  const base = String(state.curMount?.path || '').replace(/^\/+|\/+$/g, '');
-  const rel = String(state.path || '').replace(/^\/+|\/+$/g, '');
-  return [base, rel].filter(Boolean).join('/');
-}
-
-function escapeHtml(s) {
-  return String(s || '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&quot;', "'": '&#39;' }[ch]));
-}
+const svgIcon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24"><use href="#i-${ICONS.includes(name) ? name : 'box'}"></use></svg>`;
+const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const lastSeg = (p) => (String(p || '').split('/').filter(Boolean).pop() || '根目录');
 
 async function req(path, opts = {}) {
   const r = await fetch('/api' + path, { credentials: 'same-origin', ...opts });
   let d = {};
-  try { d = await r.json(); } catch (e) { /* 非 JSON 响应 */ }
+  try { d = await r.json(); } catch (e) { /* 非 JSON */ }
   if (!r.ok || d.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
   return d;
 }
@@ -46,8 +28,7 @@ async function req(path, opts = {}) {
 function fmtSize(n) {
   n = Number(n || 0);
   if (!n) return '—';
-  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return n.toFixed(i ? 1 : 0) + ' ' + u[i];
 }
@@ -67,42 +48,92 @@ function setLogged(on) {
   $('btnLogin').innerHTML = `<svg class="ic16"><use href="#i-key"></use></svg><span class="btn-txt">${on ? '退出' : '登录'}</span>`;
   $('btnUpload').classList.toggle('hidden', !on);
 }
+function show(id) { ['viewHome', 'viewList', 'viewAdmin'].forEach(v => $(v).classList.toggle('hidden', v !== id)); }
 
-function show(id) {
-  ['viewHome', 'viewList', 'viewAdmin'].forEach(v => $(v).classList.toggle('hidden', v !== id));
-}
-
-// ===== 站点信息 =====
+// ===== 站点 / 虚拟目录树 =====
 async function loadSite() {
   const d = await req('/site');
   const title = d.site_title || 'Cloud Share';
   $('siteTitle').textContent = title;
   $('heroTitle').textContent = title;
   document.title = title + ' · 文件分享';
-  state.mounts = d.mounts || [];
-  renderMounts();
+  state.storages = d.storages || [];
+  state.tree = buildTree(state.storages);
+  renderHome();
 }
 
-function renderMounts() {
-  const g = $('mountGrid');
-  g.innerHTML = state.mounts.map(m => `
-    <div class="mount-card" data-id="${m.id}">
-      <div class="mount-icon">${svgIcon(m.icon || 'folder', 'ic36')}</div>
-      <div class="mount-name">${escapeHtml(m.name)}</div>
-      <div class="mount-path">${escapeHtml(shortPath(m.path))}</div>
-    </div>`).join('');
-  g.querySelectorAll('.mount-card').forEach(c => c.onclick = () => {
-    state.curMount = state.mounts.find(m => String(m.id) === String(c.dataset.id));
-    state.path = '';
-    show('viewList');
-    loadList();
+function buildTree(storages) {
+  const root = { name: '', children: new Map(), storage: null };
+  for (const s of storages) {
+    const parts = String(s.mount_path || '/').split('/').filter(Boolean);
+    if (!parts.length) continue;
+    let node = root;
+    parts.forEach((seg, i) => {
+      if (!node.children.has(seg)) node.children.set(seg, { name: seg, children: new Map(), storage: null });
+      node = node.children.get(seg);
+      if (i === parts.length - 1) node.storage = s;
+    });
+  }
+  return root;
+}
+function nodeAt(vpath) {
+  let n = state.tree;
+  for (const seg of vpath) { n = n.children.get(seg); if (!n) break; }
+  return n;
+}
+
+function renderHome() {
+  const node = nodeAt(state.vpath);
+  // 面包屑
+  const crumb = $('homeCrumb');
+  crumb.classList.toggle('hidden', state.vpath.length === 0);
+  if (state.vpath.length) {
+    let html = `<span class="crumb root" data-i="-1">${svgIcon('folder', 'ic14')}首页</span>`;
+    state.vpath.forEach((seg, i) => {
+      html += `<span class="sep">${svgIcon('chevron')}</span><span class="crumb${i === state.vpath.length - 1 ? ' cur' : ''}" data-i="${i}">${escapeHtml(seg)}</span>`;
+    });
+    crumb.innerHTML = html;
+    crumb.querySelectorAll('.crumb').forEach(c => c.onclick = () => {
+      const i = Number(c.dataset.i);
+      state.vpath = i < 0 ? [] : state.vpath.slice(0, i + 1);
+      renderHome();
+    });
+  }
+
+  const items = node ? [...node.children.values()] : [];
+  items.sort((a, b) => {
+    const sa = a.storage ? a.storage.sort : 0, sb = b.storage ? b.storage.sort : 0;
+    return sa - sb || a.name.localeCompare(b.name);
   });
-  $('homeEmpty').classList.toggle('hidden', state.mounts.length > 0);
+  // 节点本身也是存储时，给一个"打开当前存储"入口
+  if (node && node.storage) items.unshift({ ...node, name: '打开 ' + lastSeg(node.storage.mount_path), isSelf: true });
+
+  $('mountGrid').innerHTML = items.map((it, i) => {
+    const s = it.storage;
+    const icon = s ? (s.icon || 'folder') : 'folder';
+    const sub = it.isSelf ? '进入桶内文件' : (s ? (s.bucket || s.driver) : '目录');
+    return `<div class="mount-card" data-i="${i}" style="animation-delay:${Math.min(i * 30, 240)}ms">
+      <div class="mount-icon">${svgIcon(icon, 'ic36')}</div>
+      <div class="mount-name">${escapeHtml(it.name)}</div>
+      <div class="mount-path">${escapeHtml(sub)}</div>
+    </div>`;
+  }).join('');
+  $('mountGrid').querySelectorAll('.mount-card').forEach(c => c.onclick = () => {
+    const it = items[Number(c.dataset.i)];
+    if (it.isSelf || (it.storage && it.children.size === 0)) {
+      state.curStorage = it.storage; state.bpath = '';
+      show('viewList'); loadList();
+    } else {
+      state.vpath.push(it.name);
+      renderHome();
+    }
+  });
+  $('homeEmpty').classList.toggle('hidden', items.length > 0);
 }
 
-// ===== 目录浏览（带骨架加载动画，真实拉取 /api/list）=====
+// ===== 桶内目录浏览（骨架屏 + 真实请求）=====
 async function loadList() {
-  if (!state.curMount) return;
+  if (!state.curStorage) return;
   state.loading = true;
   $('listEmpty').classList.add('hidden');
   $('fileList').classList.add('hidden');
@@ -110,9 +141,8 @@ async function loadList() {
   renderBreadcrumb();
   const t0 = Date.now();
   try {
-    const d = await req('/list?mount=' + encodeURIComponent(state.curMount.id) + '&path=' + encodeURIComponent(state.path));
-    state.files = d.files || [];
-    state.folders = d.folders || [];
+    const d = await req('/list?storage=' + encodeURIComponent(state.curStorage.id) + '&path=' + encodeURIComponent(state.bpath));
+    state.files = d.files || []; state.folders = d.folders || [];
     renderList();
   } catch (e) {
     state.files = []; state.folders = [];
@@ -120,23 +150,23 @@ async function loadList() {
     $('listEmpty').textContent = '加载失败：' + e.message;
     $('listEmpty').classList.remove('hidden');
   } finally {
-    // 至少展示 350ms 骨架动画，避免网络快时闪烁
     const wait = Math.max(0, 350 - (Date.now() - t0));
     setTimeout(() => { $('listSkeleton').classList.add('hidden'); $('fileList').classList.remove('hidden'); state.loading = false; }, wait);
   }
 }
 
 function renderBreadcrumb() {
-  let html = `<span class="crumb root" data-i="-1">${svgIcon('folder', 'ic14')}${escapeHtml(state.curMount?.name || '首页')}</span>`;
-  const parts = String(state.path || '').split('/').filter(Boolean);
-  parts.forEach((p, i) => {
-    html += `<span class="sep">${svgIcon('chevron')}</span><span class="crumb${i === parts.length - 1 ? ' cur' : ''}" data-i="${i}">${escapeHtml(p)}</span>`;
+  const mount = state.curStorage?.mount_path || '/';
+  const rel = String(state.bpath || '').split('/').filter(Boolean);
+  let html = `<span class="crumb root" data-i="-1">${svgIcon('folder', 'ic14')}${escapeHtml(lastSeg(mount))}</span>`;
+  rel.forEach((p, i) => {
+    html += `<span class="sep">${svgIcon('chevron')}</span><span class="crumb${i === rel.length - 1 ? ' cur' : ''}" data-i="${i}">${escapeHtml(p)}</span>`;
   });
   $('breadcrumb').innerHTML = html;
   $('breadcrumb').querySelectorAll('.crumb').forEach(c => c.onclick = () => {
     const i = Number(c.dataset.i);
-    if (i < 0) { show('viewHome'); }
-    else { state.path = parts.slice(0, i + 1).join('/'); loadList(); }
+    if (i < 0) { state.vpath = String(mount).split('/').filter(Boolean).slice(0, -1); show('viewHome'); renderHome(); }
+    else { state.bpath = rel.slice(0, i + 1).join('/'); loadList(); }
   });
 }
 
@@ -152,8 +182,7 @@ function iconOf(name) {
 
 function renderList() {
   const el = $('fileList');
-  let idx = 0;
-  let html = '';
+  let idx = 0, html = '';
   state.folders.forEach(f => {
     const i = idx++;
     html += `<div class="file-item folder" data-i="${i}" data-kind="folder" style="animation-delay:${Math.min(i * 30, 240)}ms">
@@ -176,7 +205,6 @@ function renderList() {
   el.innerHTML = html;
   $('listEmpty').textContent = '此文件夹为空';
   $('listEmpty').classList.toggle('hidden', idx > 0);
-
   el.querySelectorAll('.file-item').forEach(row => {
     const i = Number(row.dataset.i);
     const isFolder = row.dataset.kind === 'folder';
@@ -184,7 +212,7 @@ function renderList() {
     row.onclick = (e) => {
       const btn = e.target.closest('.op');
       if (btn) { e.stopPropagation(); handleAct(btn.dataset.act, f); return; }
-      if (isFolder) { state.path = state.path ? state.path + '/' + f.name : f.name; loadList(); }
+      if (isFolder) { state.bpath = state.bpath ? state.bpath + '/' + f.name : f.name; loadList(); }
       else preview(f);
     };
     row.ondblclick = () => { if (!isFolder) preview(f); };
@@ -199,30 +227,26 @@ async function handleAct(act, f) {
     if (!nn || nn === f.name) return;
     try {
       await req('/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: f.key, name: nn.trim(), prefix: dirOf(f.key) }) });
+        body: JSON.stringify({ storage: state.curStorage.id, key: f.key, name: nn.trim() }) });
       toast('已重命名'); loadList();
     } catch (e) { toast('失败：' + e.message); }
   }
   if (act === 'del') {
     if (!confirm('确认删除 ' + f.name + ' ?')) return;
     try {
-      await req('/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: f.key }) });
+      await req('/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ storage: state.curStorage.id, key: f.key }) });
       toast('已删除'); loadList();
     } catch (e) { toast('删除失败：' + e.message); }
   }
 }
 
-function dirOf(key) {
-  const i = String(key).lastIndexOf('/');
-  return i >= 0 ? key.slice(0, i) : '';
-}
-
 // ===== 预览 / 下载 =====
 async function resolveUrl(key, inline) {
-  const d = await req('/url?key=' + encodeURIComponent(key) + (inline ? '&inline=1' : ''));
+  const d = await req('/url?storage=' + encodeURIComponent(state.curStorage.id)
+    + '&key=' + encodeURIComponent(key) + (inline ? '&inline=1' : ''));
   return d.url;
 }
-
 async function preview(f) {
   const body = $('viewerBody');
   $('viewerTitle').textContent = f.name;
@@ -237,16 +261,13 @@ async function preview(f) {
     else if (['mp3', 'wav', 'flac', 'm4a', 'aac'].includes(e)) body.innerHTML = `<audio src="${url}" controls autoplay></audio>`;
     else if (e === 'pdf') body.innerHTML = `<iframe src="${url}"></iframe>`;
     else if (f.isText) {
-      const r = await fetch('/api/text?key=' + encodeURIComponent(f.key), { credentials: 'same-origin' });
+      const r = await fetch('/api/text?storage=' + encodeURIComponent(state.curStorage.id) + '&key=' + encodeURIComponent(f.key), { credentials: 'same-origin' });
       body.innerHTML = `<pre class="code">${escapeHtml(await r.text())}</pre>`;
     } else {
       body.innerHTML = `<div class="loading err"><span>该格式暂不支持在线预览</span><a class="btn primary" href="${url}" target="_blank" download>下载查看</a></div>`;
     }
-  } catch (e) {
-    body.innerHTML = `<div class="loading err"><span>预览失败：${escapeHtml(e.message)}</span></div>`;
-  }
+  } catch (e) { body.innerHTML = `<div class="loading err"><span>预览失败：${escapeHtml(e.message)}</span></div>`; }
 }
-
 async function download(f) {
   try {
     const url = await resolveUrl(f.key, false);
@@ -255,14 +276,13 @@ async function download(f) {
     document.body.appendChild(a); a.click(); a.remove();
   } catch (e) { toast('下载失败：' + e.message); }
 }
-
 $('viewerClose').onclick = () => { $('viewer').classList.add('hidden'); $('viewerBody').innerHTML = ''; };
 $('viewer').onclick = (e) => { if (e.target === $('viewer')) $('viewerClose').click(); };
 $('btnBack').onclick = () => {
   if (state.loading) return;
-  const p = String(state.path).split('/').filter(Boolean);
-  if (p.length) { p.pop(); state.path = p.join('/'); loadList(); }
-  else show('viewHome');
+  const p = String(state.bpath).split('/').filter(Boolean);
+  if (p.length) { p.pop(); state.bpath = p.join('/'); loadList(); }
+  else { state.vpath = String(state.curStorage?.mount_path || '').split('/').filter(Boolean).slice(0, -1); show('viewHome'); renderHome(); }
 };
 
 // ===== 登录（Cookie 会话，密码只存环境变量）=====
@@ -284,110 +304,125 @@ async function doLogout() {
   setLogged(false); toast('已退出'); renderList();
 }
 
-// ===== 后台 =====
+// ===== 后台：站点 =====
 $('btnAdmin').onclick = () => { if (state.logged) { loadAdmin(); show('viewAdmin'); } else openLogin(); };
-$('brand').onclick = () => show('viewHome');
-document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
-  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x === t));
-  document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + t.dataset.tab));
-});
+$('brand').onclick = () => { state.vpath = []; renderHome(); show('viewHome'); };
+$('saveSite').onclick = async () => {
+  try { await req('/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site_title: $('cfgTitle').value.trim() }) }); toast('站点已保存'); loadSite(); }
+  catch (e) { toast('保存失败：' + e.message); }
+};
 
+// ===== 后台：存储管理（挂载路径 + 桶 + CDN 一体）=====
+let adminStorages = [];
 async function loadAdmin() {
   try {
     const c = await req('/config');
-    $('cfgEndpoint').value = c.s3_endpoint || '';
-    $('cfgBucket').value = c.s3_bucket || '';
-    $('cfgRegion').value = c.s3_region || 'auto';
-    $('cfgAk').value = c.s3_access_key || '';
-    $('cfgSk').value = '';
-    $('skHint').textContent = c.s3_secret_key_set ? '已配置，留空表示不修改' : '未配置';
     $('cfgTitle').value = c.site_title || '';
-    $('cfgPathStyle').checked = !!c.s3_path_style;
-    $('cfgCdnEnabled').checked = !!c.cdn_enabled;
-    $('cfgCdn').value = c.cdn_base || '';
-    $('cfgExp').value = c.sign_expires || 86400;
-    $('cfgForceDl').checked = !!c.force_download;
-    await loadMounts();
+    const d = await req('/storages');
+    adminStorages = d.storages || [];
+    renderStorageList();
   } catch (e) { toast('读取配置失败：' + e.message); }
 }
 
-$('saveS3').onclick = async () => {
-  const body = {
-    s3_endpoint: $('cfgEndpoint').value.trim(), s3_bucket: $('cfgBucket').value.trim(),
-    s3_region: $('cfgRegion').value.trim() || 'auto', s3_access_key: $('cfgAk').value.trim(),
-    s3_path_style: $('cfgPathStyle').checked, site_title: $('cfgTitle').value.trim(),
-  };
-  if ($('cfgSk').value) body.s3_secret_key = $('cfgSk').value;
-  try { await req('/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); toast('S3 配置已保存'); loadSite(); loadAdmin(); }
-  catch (e) { toast('保存失败：' + e.message); }
-};
-$('saveCdn').onclick = async () => {
-  const body = {
-    cdn_enabled: $('cfgCdnEnabled').checked, cdn_base: $('cfgCdn').value.trim().replace(/\/+$/, ''),
-    sign_expires: Number($('cfgExp').value) || 86400, force_download: $('cfgForceDl').checked,
-  };
-  try { await req('/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); toast('链接配置已保存'); }
-  catch (e) { toast('保存失败：' + e.message); }
-};
-
-let mountsCache = [];
-async function loadMounts() {
-  const d = await req('/mounts');
-  mountsCache = d.mounts || [];
-  $('mountBody').innerHTML = mountsCache.map(m => `
-    <tr>
-      <td class="name"><span class="mi">${svgIcon(m.icon || 'folder')}${escapeHtml(m.name)}</span></td>
-      <td class="path">/${escapeHtml(m.path || '')}</td>
-      <td class="${m.enabled ? 'ok' : 'off'}">${m.enabled ? '启用' : '停用'}</td>
-      <td><button class="op txt" data-act="edit" data-id="${m.id}">编辑</button>
-          <button class="op danger" data-act="del" data-id="${m.id}"><svg class="ic16"><use href="#i-trash"></use></svg></button></td>
-    </tr>`).join('');
-  $('mountBody').querySelectorAll('button').forEach(b => b.onclick = async () => {
-    const id = b.dataset.id;
+function renderStorageList() {
+  const el = $('storageList');
+  el.innerHTML = adminStorages.map((s, i) => `
+    <div class="storage-card" style="animation-delay:${Math.min(i * 30, 240)}ms">
+      <div class="sc-ic">${svgIcon(s.icon || 'folder')}</div>
+      <div class="sc-info">
+        <div class="sc-name">${escapeHtml(lastSeg(s.mount_path))}
+          <span class="tag ${s.enabled ? 'on' : 'off'}">${s.enabled ? '启用' : '停用'}</span>
+          <span class="tag ${s.cdn_enabled && s.cdn_base ? 'on' : 'off'}">${s.cdn_enabled && s.cdn_base ? 'CDN' : '签名'}</span>
+        </div>
+        <div class="sc-meta">${escapeHtml(s.mount_path)} · ${escapeHtml(s.bucket || '未填桶')} · ${Math.round((s.sign_expires || 86400) / 86400 * 10) / 10} 天${s.secret_key_set ? '' : ' · 密钥未填'}</div>
+      </div>
+      <div class="sc-ops">
+        <button class="op" data-act="edit" data-id="${s.id}" title="编辑"><svg class="ic16"><use href="#i-pen"></use></svg></button>
+        <button class="op danger" data-act="del" data-id="${s.id}" title="删除"><svg class="ic16"><use href="#i-trash"></use></svg></button>
+      </div>
+    </div>`).join('');
+  $('storageEmpty').classList.toggle('hidden', adminStorages.length > 0);
+  el.querySelectorAll('button').forEach(b => b.onclick = async () => {
+    const id = Number(b.dataset.id);
     if (b.dataset.act === 'del') {
-      if (!confirm('删除该挂载？')) return;
-      try { await req('/mounts/' + id, { method: 'DELETE' }); loadMounts(); loadSite(); toast('已删除'); }
+      if (!confirm('删除该存储？仅删配置，不删桶内文件')) return;
+      try { await req('/storages/' + id, { method: 'DELETE' }); toast('已删除'); loadAdmin(); loadSite(); }
       catch (e) { toast(e.message); }
     } else {
-      const m = mountsCache.find(x => String(x.id) === String(id));
-      if (!m) return;
-      $('mId').value = m.id; $('mName').value = m.name; $('mPath').value = m.path || '';
-      $('mIcon').value = m.icon || 'folder'; $('mSort').value = m.sort || 0; $('mEnabled').checked = !!m.enabled;
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      const s = adminStorages.find(x => x.id === id);
+      if (s) fillForm(s);
     }
   });
 }
 
-$('mountForm').onsubmit = async (e) => {
+function formDefaults() {
+  $('sId').value = ''; $('sMount').value = ''; $('sIcon').value = 'folder';
+  $('sSort').value = '0'; $('sRemark').value = '';
+  $('sEndpoint').value = ''; $('sBucket').value = ''; $('sRegion').value = 'auto';
+  $('sAk').value = ''; $('sSk').value = ''; $('sRoot').value = '';
+  $('sPathStyle').checked = true;
+  $('sCdnEnabled').checked = false; $('sCdn').value = '';
+  $('sExp').value = '86400'; $('sForceDl').checked = false; $('sEnabled').checked = true;
+  $('skHint').textContent = '';
+}
+function fillForm(s) {
+  $('sId').value = s.id; $('sMount').value = s.mount_path || '';
+  $('sIcon').value = s.icon || 'folder'; $('sSort').value = s.sort || 0; $('sRemark').value = s.remark || '';
+  $('sEndpoint').value = s.endpoint || ''; $('sBucket').value = s.bucket || '';
+  $('sRegion').value = s.region || 'auto'; $('sAk').value = s.access_key || '';
+  $('sSk').value = ''; $('sRoot').value = s.root_path || '';
+  $('sPathStyle').checked = !!s.path_style;
+  $('sCdnEnabled').checked = !!s.cdn_enabled; $('sCdn').value = s.cdn_base || '';
+  $('sExp').value = s.sign_expires || 86400; $('sForceDl').checked = !!s.force_download;
+  $('sEnabled').checked = !!s.enabled;
+  $('skHint').textContent = s.secret_key_set ? '已配置，留空表示不修改' : '未配置';
+  $('editorTitle').textContent = '编辑存储 · ' + lastSeg(s.mount_path);
+  $('storageEditor').classList.remove('hidden');
+  $('sMount').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+$('btnNewStorage').onclick = () => {
+  formDefaults();
+  $('editorTitle').textContent = '添加存储';
+  $('storageEditor').classList.remove('hidden');
+  $('sMount').focus(); $('sMount').scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+$('sCancel').onclick = () => $('storageEditor').classList.add('hidden');
+
+$('storageForm').onsubmit = async (e) => {
   e.preventDefault();
   const body = {
-    name: $('mName').value.trim(), path: $('mPath').value.trim(),
-    icon: $('mIcon').value, sort: Number($('mSort').value) || 0, enabled: $('mEnabled').checked,
+    mount_path: $('sMount').value.trim(), icon: $('sIcon').value,
+    sort: Number($('sSort').value) || 0, remark: $('sRemark').value.trim(),
+    endpoint: $('sEndpoint').value.trim(), bucket: $('sBucket').value.trim(),
+    region: $('sRegion').value.trim() || 'auto', access_key: $('sAk').value.trim(),
+    root_path: $('sRoot').value.trim(), path_style: $('sPathStyle').checked,
+    cdn_enabled: $('sCdnEnabled').checked, cdn_base: $('sCdn').value.trim(),
+    sign_expires: Number($('sExp').value) || 86400, force_download: $('sForceDl').checked,
+    enabled: $('sEnabled').checked,
   };
-  const id = $('mId').value;
+  if ($('sSk').value) body.secret_key = $('sSk').value;
+  const id = $('sId').value;
   try {
-    if (id) await req('/mounts/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    else await req('/mounts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    toast('挂载已保存'); $('mId').value = ''; e.target.reset();
-    await loadMounts(); await loadSite();
+    if (id) await req('/storages/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    else await req('/storages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    toast('存储已保存'); $('storageEditor').classList.add('hidden');
+    await loadAdmin(); await loadSite();
   } catch (err) { toast('保存失败：' + err.message); }
 };
-$('mCancel').onclick = () => { $('mId').value = ''; $('mountForm').reset(); };
 
-// ===== 上传（走 /api/upload 表单，由 Worker 转发到 S3）=====
+// ===== 上传 =====
 $('btnUpload').onclick = () => { if (state.logged) $('fileInput').click(); };
 $('fileInput').onchange = async (e) => {
-  const files = [...e.target.files];
-  e.target.value = '';
-  if (!files.length) return;
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length || !state.curStorage) return;
   for (const f of files) {
     const fd = new FormData();
+    fd.append('storage', String(state.curStorage.id));
+    fd.append('prefix', state.bpath || '');
     fd.append('file', f);
-    fd.append('prefix', fullPrefix());
-    try {
-      await req('/upload', { method: 'POST', body: fd });
-      toast(f.name + ' 上传成功');
-    } catch (err) { toast(f.name + '：' + err.message); }
+    try { await req('/upload', { method: 'POST', body: fd }); toast(f.name + ' 上传成功'); }
+    catch (err) { toast(f.name + '：' + err.message); }
   }
   loadList();
 };

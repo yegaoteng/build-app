@@ -1,44 +1,46 @@
 // Cloudflare Pages Functions · /api/*
-// 路由： /api/*  -> 这里（[[path]] 会去掉 /api 前缀）
+// OpenList 风格：一条「存储」= 挂载路径 + 桶配置 + 该桶的 CDN/签名配置
 import {
-  jsonResp, s3Request, listObjects, deleteObject, copyObject,
+  jsonResp, s3Request, listObjects, deleteObjectByKey, copyObject,
   headObject, publicUrl, presignedGetUrl, putObject,
 } from '../lib/s3.js';
 import {
-  getSettings, updateSettings, publicSettings,
-  listMounts, createMount, updateMount, deleteMount, getMount,
-  joinSafe, normPath,
+  getSiteTitle, setSiteTitle, listStorages, getStorage, createStorage,
+  updateStorage, deleteStorage, publicStorage, adminStorage, toS3Settings,
+  joinSafe, normKey, assertKey,
 } from '../lib/db.js';
 import { verifyPassword, createToken, cookieOpts, passwordConfigured, requireAuth } from '../lib/auth.js';
 
 const PREVIEWABLE = /\.(png|jpe?g|gif|webp|svg|bmp|avif|mp4|webm|ogg|mp3|wav|flac|aac|m4a|pdf|txt|md|json|js|css|html|xml|csv|log)$/i;
-function cleanKey(raw) {
-  return String(raw || '').replace(/^\/+/, '').replace(/\\/g, '/');
-}
+const TEXT_EXT = /\.(txt|md|json|js|css|html|xml|csv|log|yml|yaml|ini|conf|sh|py|go|java|c|cpp|h)$/i;
 
-function isTextKey(key) {
-  return /\.(txt|md|json|js|css|html|xml|csv|log|yml|yaml|ini|conf|sh|py|go|java|c|cpp|h)$/i.test(key);
-}
+const cleanKey = (raw) => String(raw || '').replace(/^\/+/, '').replace(/\\/g, '/');
+const isTextKey = (key) => TEXT_EXT.test(key);
 
 function contentDisp(key, forceDownload, inline) {
   const name = encodeURIComponent(key.split('/').pop() || 'file');
-  const type = forceDownload || !inline ? 'attachment' : 'inline';
-  return `${type}; filename*=UTF-8''${name}`;
+  return `${forceDownload || !inline ? 'attachment' : 'inline'}; filename*=UTF-8''${name}`;
 }
 
-async function getCfg(env) {
-  const s = await getSettings(env.DB);
-  if (!s.s3_endpoint || !s.s3_bucket) throw Object.assign(new Error('尚未配置 S3，请先到后台填写'), { status: 400 });
-  return s;
-}
-
-// 判断请求是可预览（inline）还是需要下载（attachment）
 function wantInline(url) {
   const t = (url.searchParams.get('inline') || '').toLowerCase();
   if (t === '1' || t === 'true') return true;
   const accept = (url.searchParams.get('accept') || '').toLowerCase();
   return accept.includes('html') || accept.includes('image') || accept.includes('video')
     || accept.includes('audio') || accept.includes('pdf') || accept.includes('json');
+}
+
+// 取存储并转成 s3.js 可用配置
+async function useStorage(env, id, onlyEnabled = false) {
+  const st = await getStorage(env.DB, parseInt(id, 10) || 0, onlyEnabled);
+  if (!st) throw Object.assign(new Error('存储不存在或未启用'), { status: 404 });
+  if (!st.endpoint || !st.bucket || !st.access_key || !st.secret_key)
+    throw Object.assign(new Error('该存储尚未配置完整 S3 信息，请到后台编辑'), { status: 400 });
+  return { st, s: toS3Settings(st) };
+}
+
+function guardKey(st, key) {
+  if (!assertKey(st, key)) throw Object.assign(new Error('文件不在该存储的桶内路径下'), { status: 400 });
 }
 
 export async function onRequest({ request, env, params }) {
@@ -48,30 +50,26 @@ export async function onRequest({ request, env, params }) {
   const query = (k) => url.searchParams.get(k) || '';
 
   try {
-    /* ---------- 公开：站点信息 ---------- */
+    /* ---------- 公开：站点信息（含存储挂载路径） ---------- */
     if (p === '/site' && method === 'GET') {
-      const s = await getSettings(env.DB);
-      const mounts = await listMounts(env.DB, true);
+      const [site_title, storages] = await Promise.all([getSiteTitle(env.DB), listStorages(env.DB, true)]);
       return jsonResp({
-        site_title: s.site_title,
-        ...publicSettings(s),
+        site_title,
         password_configured: passwordConfigured(env),
-        mounts: mounts.map((m) => ({ id: m.id, name: m.name, path: m.path, icon: m.icon })),
+        storages: storages.map(publicStorage),
       });
     }
 
     /* ---------- 认证 ---------- */
     if (p === '/login' && method === 'POST') {
       const body = await request.json().catch(() => ({}));
-      if (!(await verifyPassword(env, body.password))) {
+      if (!(await verifyPassword(env, body.password)))
         return jsonResp({ error: '密码错误，或管理员未配置 ADMIN_PASSWORD 环境变量' }, 401);
-      }
       const token = await createToken(env, 'admin', 86400);
-      return jsonResp({ ok: true, token }, 200, { 'Set-Cookie': `cf_share_session=${token}; ${cookieOpts()}` });
+      return jsonResp({ ok: true }, 200, { 'Set-Cookie': `cf_share_session=${token}; ${cookieOpts()}` });
     }
-    if (p === '/logout' && method === 'POST') {
+    if (p === '/logout' && method === 'POST')
       return jsonResp({ ok: true }, 200, { 'Set-Cookie': 'cf_share_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0' });
-    }
     if (p === '/me' && method === 'GET') {
       const auth = await requireAuth(request, env);
       return auth.ok ? jsonResp({ ok: true, role: auth.session.role }) : auth.resp;
@@ -79,160 +77,141 @@ export async function onRequest({ request, env, params }) {
 
     /* ---------- 公开：列目录（预览/浏览免登录） ---------- */
     if (p === '/list' && method === 'GET') {
-      const s = await getCfg(env);
-      const mountId = parseInt(query('mount'), 10);
-      const m = await getMount(env.DB, mountId);
-      if (!m || Number(m.enabled) !== 1) return jsonResp({ error: '挂载不存在或未启用' }, 404);
-      const prefix = joinSafe(m.path, query('path'));
+      const { st, s } = await useStorage(env, query('storage'), true);
+      const prefix = joinSafe(st.root_path, query('path'));
       const { files, prefixes } = await listObjects(s, prefix);
       const base = prefix ? prefix.replace(/\/?$/, '/') : '';
       return jsonResp({
-        path: prefix,
+        storage: publicStorage(st),
+        path: query('path') || '',
         breadcrumb: prefix ? prefix.split('/').filter(Boolean) : [],
-        files: files.map((f) => {
-          const key = f.key;
-          const rel = key.slice(base.length);
-          return {
-            name: rel.split('/').pop(),
-            key,
-            size: f.size,
-            mtime: f.lastModified,
-            etag: f.etag,
-            previewable: PREVIEWABLE.test(key),
-            isText: isTextKey(key),
-          };
-        }),
+        files: files.map((f) => ({
+          name: f.key.slice(base.length).split('/').pop(),
+          key: f.key, size: f.size, mtime: f.lastModified, etag: f.etag,
+          previewable: PREVIEWABLE.test(f.key), isText: isTextKey(f.key),
+        })),
         folders: prefixes.map((k) => ({ name: k.slice(base.length).replace(/\/$/, ''), path: k })),
-        canWrite: true, // 是否登录由前端按 token 判断
       });
     }
 
-    /* ---------- 公开：取文件地址（预览） ---------- */
+    /* ---------- 公开：取文件地址（CDN 优先，否则签名链接） ---------- */
     if (p === '/url' && method === 'GET') {
-      const s = await getCfg(env);
+      const { st, s } = await useStorage(env, query('storage'), true);
       const key = cleanKey(query('key'));
       if (!key) return jsonResp({ error: '缺少 key' }, 400);
+      guardKey(st, key);
       const inline = wantInline(url);
       const head = await headObject(s, key).catch(() => null);
       if (!head) return jsonResp({ error: '文件不存在' }, 404);
-      const useCdn = s.cdn_enabled && s.cdn_base;
+      const useCdn = st.cdn_enabled && st.cdn_base;   // CDN 随存储配置，随时启用
       const cdnUrl = useCdn ? publicUrl(s, key) : null;
-      const direct = cdnUrl || await presignedGetUrl(s, key, s.sign_expires, {
+      const direct = cdnUrl || await presignedGetUrl(s, key, st.sign_expires, {
         responseContentType: head.contentType,
-        responseContentDisposition: contentDisp(key, s.force_download, inline),
+        responseContentDisposition: contentDisp(key, st.force_download, inline),
       });
       return jsonResp({
-        url: direct,
-        cdn: !!cdnUrl,
-        signed: !cdnUrl,
-        expiresIn: cdnUrl ? 0 : s.sign_expires,
-        size: head.size,
-        contentType: head.contentType,
-        previewable: PREVIEWABLE.test(key),
-        isText: isTextKey(key),
-        inline,
+        url: direct, cdn: !!cdnUrl, signed: !cdnUrl,
+        expiresIn: cdnUrl ? 0 : st.sign_expires,
+        size: head.size, contentType: head.contentType,
+        previewable: PREVIEWABLE.test(key), isText: isTextKey(key), inline,
       });
     }
 
     /* ---------- 公开：文本内容 ---------- */
     if (p === '/text' && method === 'GET') {
-      const s = await getCfg(env);
+      const { st, s } = await useStorage(env, query('storage'), true);
       const key = cleanKey(query('key'));
       if (!isTextKey(key)) return jsonResp({ error: '不支持的文本类型' }, 400);
+      guardKey(st, key);
       const { body, status } = await s3Request(s, 'GET', key);
       if (status !== 200) return new Response('读取失败', { status });
       const text = await body.text();
-      return new Response(text.slice(0, 512 * 1024), {
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      });
+      return new Response(text.slice(0, 512 * 1024), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
 
     /* ---------- 写操作：需登录 ---------- */
     if (p === '/upload' && method === 'POST') {
       const auth = await requireAuth(request, env);
       if (!auth.ok) return auth.resp;
-      const s = await getCfg(env);
       const form = await request.formData().catch(() => null);
+      const { st, s } = await useStorage(env, form?.get('storage'));
       const file = form?.get('file');
-      const prefixRaw = normPath(form?.get('prefix') || '');
       if (!file || typeof file === 'string') return jsonResp({ error: '缺少文件' }, 400);
+      const prefix = joinSafe(st.root_path, normKey(form?.get('prefix') || ''));
       const name = (file.name || 'unnamed').split('/').pop().split('\\').pop();
-      const key = joinSafe(prefixRaw, name);
-      const buf = await file.arrayBuffer();
-      await putObject(s, key, buf, file.type || 'application/octet-stream');
+      const key = joinSafe(prefix, name);
+      guardKey(st, key);
+      await putObject(s, key, await file.arrayBuffer(), file.type || 'application/octet-stream');
       return jsonResp({ ok: true, key });
     }
 
     if (p === '/rename' && method === 'POST') {
       const auth = await requireAuth(request, env);
       if (!auth.ok) return auth.resp;
-      const s = await getCfg(env);
       const body = await request.json().catch(() => ({}));
+      const { st, s } = await useStorage(env, body.storage);
       const src = cleanKey(body.key);
-      const dst = joinSafe(normPath(body.prefix || ''), body.name || '');
-      if (!src || !dst) return jsonResp({ error: '缺少参数' }, 400);
+      const name = String(body.name || '').replace(/[\\/]/g, '');
+      if (!src || !name) return jsonResp({ error: '缺少参数' }, 400);
+      guardKey(st, src);
+      const dst = joinSafe(src.slice(0, src.lastIndexOf('/') + 1), name);
+      guardKey(st, dst);
+      if (dst === src) return jsonResp({ ok: true, key: src });
       await copyObject(s, src, dst);
-      await deleteObject(s, src);
+      await deleteObjectByKey(s, src);
       return jsonResp({ ok: true, key: dst });
     }
 
     if (p === '/delete' && method === 'POST') {
       const auth = await requireAuth(request, env);
       if (!auth.ok) return auth.resp;
-      const s = await getCfg(env);
       const body = await request.json().catch(() => ({}));
+      const { st, s } = await useStorage(env, body.storage);
       const key = cleanKey(body.key);
       if (!key) return jsonResp({ error: '缺少 key' }, 400);
-      await deleteObject(s, key);
+      guardKey(st, key);
+      await deleteObjectByKey(s, key);
       return jsonResp({ ok: true });
     }
 
-    /* ---------- 后台：配置（需登录） ---------- */
+    /* ---------- 后台：站点标题 ---------- */
     if (p === '/config' && method === 'GET') {
       const auth = await requireAuth(request, env);
       if (!auth.ok) return auth.resp;
-      const s = await getSettings(env.DB);
-      const { s3_secret_key, ...rest } = s; // 不回显密钥原文，只回显是否已配置
-      return jsonResp({ ...rest, s3_secret_key_set: !!s3_secret_key, s3_secret_key: '' });
+      return jsonResp({ site_title: await getSiteTitle(env.DB) });
     }
     if (p === '/config' && (method === 'POST' || method === 'PUT')) {
       const auth = await requireAuth(request, env);
       if (!auth.ok) return auth.resp;
       const body = await request.json().catch(() => ({}));
-      const cur = await getSettings(env.DB);
-      const patch = { ...body };
-      // 空密钥不覆盖原值
-      if (!patch.s3_secret_key) delete patch.s3_secret_key;
-      const next = await updateSettings(env.DB, patch);
-      return jsonResp({ ok: true, ...publicSettings(next), s3_secret_key_set: !!next.s3_secret_key });
+      return jsonResp({ ok: true, site_title: await setSiteTitle(env.DB, body.site_title) });
     }
 
-    /* ---------- 后台：挂载管理（需登录） ---------- */
-    if (p === '/mounts' && method === 'GET') {
+    /* ---------- 后台：存储管理（挂载路径 + 桶 + CDN 一体） ---------- */
+    if (p === '/storages' && method === 'GET') {
       const auth = await requireAuth(request, env);
       if (!auth.ok) return auth.resp;
-      return jsonResp({ mounts: await listMounts(env.DB, false) });
+      return jsonResp({ storages: (await listStorages(env.DB, false)).map(adminStorage) });
     }
-    if (p === '/mounts' && method === 'POST') {
+    if (p === '/storages' && method === 'POST') {
       const auth = await requireAuth(request, env);
       if (!auth.ok) return auth.resp;
-      const b = await request.json().catch(() => ({}));
-      if (!b.name) return jsonResp({ error: '名称必填' }, 400);
-      const id = await createMount(env.DB, b);
+      const body = await request.json().catch(() => ({}));
+      const id = await createStorage(env.DB, body);
       return jsonResp({ ok: true, id });
     }
-    const mEdit = p.match(/^\/mounts\/(\d+)$/);
+    const mEdit = p.match(/^\/storages\/(\d+)$/);
     if (mEdit) {
       const auth = await requireAuth(request, env);
       if (!auth.ok) return auth.resp;
       const id = parseInt(mEdit[1], 10);
       if (method === 'PUT' || method === 'PATCH') {
-        const b = await request.json().catch(() => ({}));
-        const r = await updateMount(env.DB, id, b);
-        return r ? jsonResp({ ok: true }) : jsonResp({ error: '挂载不存在' }, 404);
+        const body = await request.json().catch(() => ({}));
+        const r = await updateStorage(env.DB, id, body);
+        return r ? jsonResp({ ok: true }) : jsonResp({ error: '存储不存在' }, 404);
       }
       if (method === 'DELETE') {
-        await deleteMount(env.DB, id);
+        await deleteStorage(env.DB, id);
         return jsonResp({ ok: true });
       }
     }

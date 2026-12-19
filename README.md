@@ -1,44 +1,43 @@
-# Cloud Share · Cloudflare 文件分享（D1 + S3/R2）
+# Cloud Share · Cloudflare 文件分享（D1 + 多存储 S3/R2）
 
-浅蓝主题 · OpenList 风格挂载 · 预览免登录 · 密码仅存环境变量（代码无默认密码）
+浅蓝主题 · OpenList 风格多存储挂载 · 预览免登录 · 密码仅存环境变量
 
-## 目录
-- [特性](#特性)
-- [部署](#部署)
-- [环境变量（必须）](#环境变量必须)
-- [D1 表结构](#d1-表结构)
-- [testindex 演示站](#testindex-演示站)
-- [CDN 与签名链接逻辑](#cdn-与签名链接逻辑)
-- [API 一览](#api-一览)
+## 数据模型（OpenList 风格）
 
-## 特性
-- **浅蓝主题** `#3b9eff`，响应式（手机/PC）
-- **挂载路径**（D1 `mounts` 表）：显示名 + 桶内前缀 + 图标，首页卡片式，仿 OpenList
-- **预览免登录**：图片 / 视频 / 音频 / PDF / 文本，单击或双击预览；未登录显示 ⬇ 下载
-- **登录后高级**：✎ 重命名、🗑 删除、⬆ 上传（仅密码登录，密码在环境变量）
-- **S3 兼容**：R2 / MinIO / AWS S3 / 阿里云 OSS（Path-Style 可切换）
-- **CDN 可随时启停**：启用且填域名 → 优先 CDN 直链；否则 → S3 签名链接（默认 1 天可改）
+**一条「存储」= 一个挂载路径 + 一个存储桶 + 该桶自己的 CDN/签名配置**，可添加多条：
+
+| 分组 | 字段 |
+|---|---|
+| 挂载 | `mount_path`（如 `/公共`、`/媒体/视频`）、图标、排序、备注、启用 |
+| 存储桶 | `endpoint`、`bucket`、`region`、`access_key`、`secret_key`、`path_style`、`root_path`（桶内根路径） |
+| 链接 | `cdn_base`、`cdn_enabled`、`sign_expires`（默认 86400）、`force_download` |
+
+首页按 `mount_path` 生成虚拟目录树（层级目录点进去再看到挂载点），卡片只显示 `/` 后面那一段；点挂载点后才真正列桶内文件，并带骨架加载动画。
+
+> 后台不再有独立的「挂载路径」「CDN」标签页：CDN 域名、启用开关、签名有效期全都写在每条存储的表单里，跟桶绑定。此前「挂载路径」标签页点开空白是因为 pane 同时带了 `hidden` 和 `active` 类互相冲突，已整体重构掉。
 
 ## 部署
 
-### GitHub 集成部署（推荐）
-1. **Workers & Pages → Create → Pages → Connect to Git**，选仓库
-2. 构建设置：
-   - Framework preset：**None**
-   - Build command：**留空**（不要填 `npx wrangler deploy`）
-   - Build output directory：**`public`**
-   - **Root directory（根目录）：留空 / `/`** ← 关键！填成 `public` 会导致根目录的 `functions/` 找不到，所有 `/api/*` 返回 404
-3. `Settings → Bindings → D1 Databases → Add binding`：变量名 **`DB`**
-4. `Settings → Environment variables`：加 `ADMIN_PASSWORD`（必填）
-5. 改完绑定/变量后**重新部署一次**才生效；Production 与 Preview 两套环境要分别配置
-
-> Git 集成时，`wrangler.toml` 里**不要**写 `[[d1_databases]]`，绑定全部走 Dashboard，否则配置文件里的 ID 会覆盖后台绑定。
-
-### 先建库并导表（无论哪种部署都要做一次）
+### 1. 建库并导表（更新代码后要重新执行一次）
 ```bash
 wrangler d1 create share-db
 wrangler d1 execute share-db --file=./schema.sql --remote
 ```
+`schema.sql` 幂等：只新增 `storages` 表，旧 `settings` / `mounts` 表不删除。
+若 `storages` 为空且旧 `settings` 里填过单桶配置、旧 `mounts` 有记录，后端会自动迁移成多条存储（无需手工导数据）。
+
+### 2. GitHub 集成部署（推荐）
+1. **Workers & Pages → Create → Pages → Connect to Git**
+2. Settings → Build：
+   - Framework preset：**None**
+   - Build command：**留空**（不要填 `npx wrangler deploy`）
+   - Build output directory：**`public`**
+   - **Root directory：留空 / `/`**（填 `public` 会让 `functions/` 失效，`/api/*` 全 404）
+3. Settings → Bindings → D1 Databases → Add binding：变量名 **`DB`**
+4. Settings → Environment variables：`ADMIN_PASSWORD`（必填）、`SESSION_SECRET`（建议）
+5. 改完绑定/变量**重新部署一次**才生效；Production / Preview 两套环境分别配置
+
+> Git 集成时 `wrangler.toml` 里不写 `[[d1_databases]]`，绑定全部走 Dashboard。
 
 ### 本地 / 命令行部署
 ```bash
@@ -47,71 +46,61 @@ wrangler pages deploy public
 ```
 
 ### 快速自检
-访问 `https://你的域名.pages.dev/api/site`，正常应返回 JSON（含 `site_title`、`mounts`）。
-- 返回 `D1 未绑定` → 绑定变量名不对或没重新部署
-- 返回 404 或 HTML → Root directory 填错，`functions/` 没被识别
-- 返回 `no such table: settings` → 没跑 `schema.sql`
+访问 `https://你的项目.pages.dev/api/site`，正常返回 JSON（含 `site_title`、`storages` 数组）。
+- `D1 未绑定` → 变量名不对 / 没重新部署
+- 404 或 HTML → Root directory 填错
+- `no such table: storages` → 没重新执行 `schema.sql`
 
 ## 环境变量（必须）
-在 **Pages 项目 → Settings → Variables** 里添加（**不要**写进代码 / wrangler.toml）：
+在 **Pages 项目 → Settings → Variables** 添加，代码与 D1 都不存密码：
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `ADMIN_PASSWORD` | ✅ | 后台密码。代码无任何默认密码；未设置则无法登录后台 |
-| `SESSION_SECRET` | 建议 | 会话签名密钥，随机长串；不设则用密码派生 |
+| `ADMIN_PASSWORD` | 是 | 后台密码，未设置无法登录后台 |
+| `SESSION_SECRET` | 建议 | 会话签名密钥；不设则用密码派生 |
 
-> 密码不再写死在代码里，也不存入 D1，只从 `env.ADMIN_PASSWORD` 读取并做常量时间比较。
+## 使用流程
+1. 访问站点 → 右上角钥匙图标 → 输入 `ADMIN_PASSWORD`
+2. 齿轮进后台 → **添加存储**
+3. 填挂载路径（如 `/公共`）、Endpoint/Bucket/Region/AK/SK
+   - R2：`https://<account-id>.r2.cloudflarestorage.com`、Region `auto`、勾选 Path-Style
+   - 桶内根路径：只分享桶里某个文件夹就填它（如 `public/share`），留空为整桶
+4. 同表单里配链接：
+   - 勾「启用 CDN 加速」+ 填 CDN 域名 → 优先 CDN 直链
+   - 不勾 / 留空 → 自动用 S3 签名链接，有效期默认 1 天，可改秒数
+5. 保存后首页立刻出现挂载卡片；可继续添加多个存储（不同桶、不同 CDN、不同有效期）
 
-## D1 表结构
-`schema.sql` 会自动建：
-- **settings**（单行 `id='main'`）：站点标题、S3 五项、CDN、签名有效期、强制下载
-- **mounts**：`name / path / icon / sort / enabled`，首页挂载卡片来源
-
-> 只迁移、不存密码。密码永远只在环境变量。
-
-## testindex 演示站
-`demo/index.html` 是**纯前端交互演示**（不连后端、不碰 D1/S3），可直接丢到任意静态托管：
-
-```bash
-# 方式一：单独部署为 Cloudflare Pages 项目（构建目录填 demo）
-wrangler pages deploy demo --project-name=testindex
-
-# 方式二：本地预览
-python3 -m http.server -d demo 8080   # 打开 http://localhost:8080
+## CDN 与签名链接逻辑（按每条存储独立生效）
 ```
-
-演示站包含：挂载卡片 / 目录浏览 / 图片·视频·音频·PDF·文本预览 / 登录切换后显示重命名·删除·上传 / CDN 配置面板示意。
-数据为内置模拟（点击右上角 🔑 任意密码可登录看高级按钮）。
-
-> 真实环境把 `public/` 部署为主站、`demo/` 部署为 `testindex` 子域演示即可。
-
-## CDN 与签名链接逻辑
+预览/下载 → /api/url?storage=ID
+  ├─ 该存储 cdn_enabled=1 且 cdn_base 非空 → CDN 直链（公开访问）
+  └─ 否则 → S3 预签名 GET（有效期 = 该存储 sign_expires，默认 86400）
 ```
-预览/下载请求 → /api/url
-  ├─ cdn_enabled = 1 且 cdn_base 非空  → 返回 CDN 直链（公开，需桶/域名允许）
-  └─ 否则                              → 返回 S3 预签名 GET URL（有效期 sign_expires，默认 86400）
-```
-- 预览请求带 `inline=1` → `Content-Disposition: inline`
-- 下载请求 → `attachment; filename*=UTF-8''...`
-- 后台可开「强制下载」忽略预览直接 attachment
+- 预览带 `inline=1` → `Content-Disposition: inline`；下载 / 强制下载 → `attachment`
+- 每次请求都读当前存储配置，CDN 随时启用随时停用，无需重新部署
 
 ## API 一览
 | 路径 | 鉴权 | 说明 |
 |---|---|---|
-| `GET /api/site` | 公开 | 站点标题 + 挂载列表 + 是否已配置密码 |
-| `POST /api/login` | 公开 | `{password}` → Set-Cookie |
-| `POST /api/logout` | 公开 | 清除会话 |
-| `GET /api/me` | 公开 | 当前会话 |
-| `GET /api/list?mount=&path=` | 公开 | 列目录 |
-| `GET /api/url?key=&inline=` | 公开 | 取预览/下载 URL |
-| `GET /api/text?key=` | 公开 | 取文本（≤512KB） |
-| `POST /api/upload` | 🔒 | 表单 `file` + `prefix` |
-| `POST /api/rename` | 🔒 | `{key,name,prefix}` |
-| `POST /api/delete` | 🔒 | `{key}` |
-| `GET/POST /api/config` | 🔒 | 读写 S3/CDN 设置 |
-| `GET/POST/PUT/DELETE /api/mounts[/:id]` | 🔒 | 挂载 CRUD |
+| `GET /api/site` | 公开 | 站点标题 + 存储挂载列表（脱敏）+ 密码是否已配 |
+| `GET /api/list?storage=&path=` | 公开 | 列该存储桶内目录 |
+| `GET /api/url?storage=&key=&inline=` | 公开 | CDN / 签名链接 |
+| `GET /api/text?storage=&key=` | 公开 | 文本预览（≤512KB） |
+| `POST /api/login`、`/logout`、`GET /api/me` | 公开 | Cookie 会话 |
+| `POST /api/upload` | 登录 | 表单 `storage` + `prefix` + `file` |
+| `POST /api/rename` | 登录 | `{storage,key,name}` |
+| `POST /api/delete` | 登录 | `{storage,key}` |
+| `GET /api/config`、`POST /api/config` | 登录 | 站点标题 |
+| `GET/POST /api/storages`、`PUT/DELETE /api/storages/:id` | 登录 | 存储 CRUD（不回显密钥原文） |
+
+## testindex 演示站
+`demo/index.html` 是纯前端演示，不连 D1/S3，内置 5 条模拟「存储」，同样展示挂载路径虚拟目录树、骨架加载、SVG 图标、手机适配、登录后高级按钮：
+```bash
+wrangler pages deploy demo --project-name=testindex
+```
+后台面板展示每条存储的挂载路径、桶、CDN/签名配置（任意密码可登录）。
 
 ## 注意
-- CDN 直链是公开访问，启用前确认桶/域名权限；R2 自定义域是免费加速的首选。
-- `wrangler.toml` 里 `database_id` 必须替换，否则 D1 绑定失败。
-- 建议同时设置 `SESSION_SECRET`，轮换密码时旧会话即失效。
+- CDN 直链是公开访问，启用前确认桶/域名权限；R2 自定义域是免费加速首选
+- 重命名 = 复制 + 删源，大对象会慢；删除只删该 key，不递归删目录
+- 后台密码改动后旧会话不会立即失效，除非同时更换 `SESSION_SECRET`

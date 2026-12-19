@@ -30,6 +30,7 @@
   <g id="i-close"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></g>
   <g id="i-back"><path d="M19 12H5.5M11 5.5 4.5 12l6.5 6.5"/></g>
   <g id="i-chevron"><path d="m9.5 5.5 6.5 6.5-6.5 6.5"/></g>
+  <g id="i-plus"><path d="M12 5v14M5 12h14"/></g>
 </defs></svg>
 
 <header class="topbar">
@@ -49,8 +50,9 @@
     <h1 id="heroTitle">轻量文件分享</h1>
     <p>点击进入目录浏览，图片 / 视频 / 音频 / PDF 在线预览免登录</p>
   </div>
+  <nav class="breadcrumb hidden" id="homeCrumb"></nav>
   <section class="mount-grid" id="mountGrid"></section>
-  <div id="homeEmpty" class="empty hidden">管理员尚未配置挂载路径，请到后台添加</div>
+  <div id="homeEmpty" class="empty hidden">管理员尚未添加存储，请到后台「添加存储」</div>
 </main>
 
 <!-- 文件列表 -->
@@ -72,34 +74,35 @@
   <div id="listEmpty" class="empty hidden">此文件夹为空</div>
 </main>
 
-<!-- 后台设置 -->
+<!-- 后台设置：OpenList 风格，存储 = 挂载路径 + 桶 + CDN 一体 -->
 <main id="viewAdmin" class="view hidden">
   <div class="panel">
     <h2><svg class="ic18"><use href="#i-gear"></use></svg> 后台设置</h2>
-    <div class="tabs">
-      <button class="tab active" data-tab="s3">S3 存储</button>
-      <button class="tab" data-tab="mount">挂载路径</button>
-      <button class="tab" data-tab="cdn">CDN / 链接</button>
-    </div>
 
-    <div class="tab-pane active" id="tab-s3">
-      <label>Endpoint <input id="cfgEndpoint" placeholder="https://xxx.r2.cloudflarestorage.com"></label>
-      <label>Bucket <input id="cfgBucket" placeholder="my-bucket"></label>
-      <label>Region <input id="cfgRegion" placeholder="auto"></label>
-      <label>Access Key ID <input id="cfgAk" placeholder="AK"></label>
-      <label>Secret Access Key <input id="cfgSk" type="password" placeholder="留空则不修改"><span class="hint" id="skHint"></span></label>
+    <div class="sec">
+      <h3>站点</h3>
       <label>站点标题 <input id="cfgTitle" placeholder="Cloud Share"></label>
-      <label class="row"><input type="checkbox" id="cfgPathStyle" checked> 使用 Path-Style（R2 / MinIO 建议开启）</label>
-      <button class="btn primary" id="saveS3">保存 S3 配置</button>
+      <button class="btn primary" id="saveSite">保存站点</button>
     </div>
 
-    <div class="tab-pane hidden" id="tab-mount">
-      <form id="mountForm" class="mount-form">
-        <input type="hidden" id="mId">
-        <label>显示名 <input id="mName" placeholder="如：资源分享" required></label>
-        <label>桶内路径 <input id="mPath" placeholder="如：public/share"></label>
+    <div class="sec">
+      <div class="sec-head">
+        <h3>存储列表</h3>
+        <button class="btn primary" id="btnNewStorage"><svg class="ic16"><use href="#i-plus"></use></svg>添加存储</button>
+      </div>
+      <p class="hint">每条存储 = 一个挂载路径 + 一个存储桶；CDN 域名、签名有效期与该桶一起配置，可添加多条。</p>
+      <div id="storageList" class="storage-list"></div>
+      <div id="storageEmpty" class="empty hidden">还没有存储，点「添加存储」创建第一个挂载</div>
+    </div>
+
+    <div class="sec hidden" id="storageEditor">
+      <h3 id="editorTitle">添加存储</h3>
+      <form id="storageForm">
+        <input type="hidden" id="sId">
+        <div class="group-title">挂载</div>
+        <label>挂载路径 <input id="sMount" placeholder="/公共 或 /img" required></label>
         <label>图标
-          <select id="mIcon">
+          <select id="sIcon">
             <option value="folder">文件夹</option>
             <option value="image">图片</option>
             <option value="video">视频</option>
@@ -109,24 +112,31 @@
             <option value="box">资源包</option>
           </select>
         </label>
-        <label>排序 <input id="mSort" type="number" value="0"></label>
-        <label class="row"><input type="checkbox" id="mEnabled" checked> 启用</label>
-        <button class="btn primary" type="submit">保存挂载</button>
-        <button class="btn ghost" type="button" id="mCancel">取消编辑</button>
-      </form>
-      <table class="mount-table">
-        <thead><tr><th>名称</th><th>路径</th><th>状态</th><th>操作</th></tr></thead>
-        <tbody id="mountBody"></tbody>
-      </table>
-    </div>
+        <label>排序 <input id="sSort" type="number" value="0"></label>
+        <label>备注 <input id="sRemark" placeholder="选填"></label>
 
-    <div class="tab-pane hidden" id="tab-cdn">
-      <label class="row"><input type="checkbox" id="cfgCdnEnabled"> 启用 CDN 加速</label>
-      <label>CDN 域名 <input id="cfgCdn" placeholder="https://cdn.example.com（结尾不要 /）"></label>
-      <label>签名有效期（秒） <input id="cfgExp" type="number" value="86400"></label>
-      <label class="row"><input type="checkbox" id="cfgForceDl"> 强制下载（attachment）</label>
-      <p class="hint">启用 CDN 后优先使用 CDN 直链（公开访问，请确保桶/域名权限正确）；未配置或关闭时回退到 S3 签名链接。</p>
-      <button class="btn primary" id="saveCdn">保存链接配置</button>
+        <div class="group-title">存储桶（S3）</div>
+        <label>Endpoint <input id="sEndpoint" placeholder="https://xxx.r2.cloudflarestorage.com"></label>
+        <label>Bucket <input id="sBucket" placeholder="my-bucket"></label>
+        <label>Region <input id="sRegion" placeholder="auto"></label>
+        <label>Access Key ID <input id="sAk" placeholder="AK"></label>
+        <label>Secret Access Key <input id="sSk" type="password" placeholder="编辑时留空表示不修改"><span class="hint" id="skHint"></span></label>
+        <label>桶内根路径 <input id="sRoot" placeholder="留空为整个桶，如 public/share"></label>
+        <label class="row"><input type="checkbox" id="sPathStyle" checked> 使用 Path-Style（R2 / MinIO 建议开启）</label>
+
+        <div class="group-title">链接（随此存储生效）</div>
+        <label class="row"><input type="checkbox" id="sCdnEnabled"> 启用 CDN 加速（随时可关）</label>
+        <label>CDN 域名 <input id="sCdn" placeholder="https://cdn.example.com（结尾不要 /）"></label>
+        <label>签名有效期（秒） <input id="sExp" type="number" value="86400"></label>
+        <label class="row"><input type="checkbox" id="sForceDl"> 强制下载（attachment）</label>
+        <p class="hint">启用且填了 CDN 域名 → 优先 CDN 直链；关闭或未填 → 自动使用 S3 签名链接，默认 1 天。</p>
+
+        <label class="row"><input type="checkbox" id="sEnabled" checked> 启用此存储</label>
+        <div class="form-actions">
+          <button class="btn primary" type="submit">保存存储</button>
+          <button class="btn ghost" type="button" id="sCancel">取消</button>
+        </div>
+      </form>
     </div>
     <p class="msg" id="adminMsg"></p>
   </div>
